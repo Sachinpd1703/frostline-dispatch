@@ -24,3 +24,13 @@
 - **Date:** 2026-12-19
 - **Context:** Windows Application Control blocks unsigned native `.node` and `.exe` binaries inside `node_modules`.
 - **Decision:** Use `esbuild-wasm` in `backend/` and npm `overrides` for `rollup` (`@rollup/wasm-node`) and `esbuild` (`esbuild-wasm`) in `web/`.
+
+## ADR-006: 1200×1200 Organic District Upgrade & 60 FPS Draw-Call Consolidation
+- **Date:** 2026-12-19
+- **Context:** Upgrading from the initial `80×80` prototype to the full `1200×1200` 5-district organic map (`map(1200x1200).png`) with ~96 buildings, 300+ trees, bridges, chai stalls, AI cars, pedestrians, and Winter Chors while keeping >= 60 FPS.
+- **Decision:**
+  1. Consolidate all ~96 district buildings, snow roofs, lit window strips, and Chowk awnings into 5 `InstancedMesh` batches (`DistrictBuildings.tsx`).
+  2. Replace the prototype's 10 dynamic `PointLight`s (bridges, chai stalls, hub, shelters) with emissive geometry and radial canvas ground-glow decals (`EnvironmentProps.tsx`).
+  3. Keep high-frequency 60Hz vehicle, physics, and Chor state in `liveSim.ts` (mutated directly in `useFrame`) and throttle React HUD metrics to 10Hz and 2D radar draws to 15Hz with an offscreen static canvas cache.
+  4. Increase van top speed to `30 u/s` (`34 u/s` on black ice) so traversing `1200×1200` stays snappy inside a 3-minute shift.
+  5. Add `AssetModel` (`ModelLoader.tsx`) so optional `.glb` assets dropped into `web/public/assets/` load seamlessly with zero-latency procedural fallback.

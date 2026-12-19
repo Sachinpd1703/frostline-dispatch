@@ -82,3 +82,16 @@ export interface ClaimResult {
     nearestReadyBundleId: string | null;
   };
 }
+
+export type ChorState = 'PATROL' | 'STALK' | 'FLEE' | 'SCARED';
+
+export interface DroppedBundle {
+  id: string;
+  bundle: Bundle;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+}

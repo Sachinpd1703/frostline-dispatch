@@ -1,0 +1,398 @@
+import { useFrame } from '@react-three/fiber';
+import { useMemo, useRef } from 'react';
+import * as THREE from 'three';
+import { sfx } from '../../audio/sfx';
+import { useGameStore } from '../../store/gameStore';
+import { liveSim } from '../liveSim';
+import { CATEGORY_COLORS, type WorldLayout } from '../worldGen';
+
+const MAX_DROPPED_POOL = 8;
+
+export function LivingStreets({ layout }: { layout: WorldLayout }) {
+  const steamRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const tlRefs = useRef<
+    Array<{
+      timer: number;
+      rMat: THREE.MeshBasicMaterial | null;
+      yMat: THREE.MeshBasicMaterial | null;
+      gMat: THREE.MeshBasicMaterial | null;
+    }>
+  >(
+    layout.trafficLightPositions.map((_, idx) => ({
+      timer: idx * 4,
+      rMat: null,
+      yMat: null,
+      gMat: null,
+    }))
+  );
+  const aiCarState = useMemo(
+    () => layout.aiCarPairs.map((cp) => ({ ...cp, t: cp.offset, dir: 1 })),
+    [layout.aiCarPairs]
+  );
+  const aiCarRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const pedRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const chorGroupRefs = useRef<Array<THREE.Group | null>>([]);
+  const chorBadgeRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const chorStolenRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const droppedRefs = useRef<Array<THREE.Mesh | null>>([]);
+
+  useFrame((state, delta) => {
+    const dt = Math.min(delta, 0.05);
+    const elapsed = state.clock.elapsedTime;
+    const store = useGameStore.getState();
+    const isShiftActive = store.meta?.status === 'active';
+
+    // 1. Chai stall rising steam puffs
+    for (let i = 0; i < steamRefs.current.length; i++) {
+      const m = steamRefs.current[i];
+      if (!m) continue;
+      const phase = (elapsed * 1.4 + i * 1.1) % 4.5;
+      m.position.y = 3.5 + phase;
+      (m.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.45 - phase * 0.1);
+    }
+
+    // 2. Traffic light cycle
+    for (let i = 0; i < tlRefs.current.length; i++) {
+      const tl = tlRefs.current[i];
+      tl.timer = (tl.timer + dt) % 14;
+      const st = tl.timer < 6.5 ? 'GREEN' : tl.timer < 8.5 ? 'YELLOW' : 'RED';
+      tl.gMat?.color.setHex(st === 'GREEN' ? 0x22c55e : 0x0a3f1a);
+      tl.yMat?.color.setHex(st === 'YELLOW' ? 0xeab308 : 0x3f2e0a);
+      tl.rMat?.color.setHex(st === 'RED' ? 0xef4444 : 0x3f0a0a);
+    }
+
+    // 3. AI Traffic Cars
+    for (let i = 0; i < aiCarState.length; i++) {
+      const c = aiCarState[i];
+      const m = aiCarRefs.current[i];
+      if (!m) continue;
+      const segLen = Math.hypot(c.b.x - c.a.x, c.b.z - c.a.z) || 1;
+      c.t += c.dir * (14 / segLen) * dt;
+      if (c.t > 1) {
+        c.t = 1;
+        c.dir = -1;
+      } else if (c.t < 0) {
+        c.t = 0;
+        c.dir = 1;
+      }
+      m.position.set(c.a.x + (c.b.x - c.a.x) * c.t, 0.78, c.a.z + (c.b.z - c.a.z) * c.t);
+      m.rotation.y = Math.atan2(c.b.x - c.a.x, c.b.z - c.a.z);
+    }
+
+    // 4. Ambient Pedestrians
+    for (let i = 0; i < layout.pedestrianBases.length; i++) {
+      const p = layout.pedestrianBases[i];
+      const m = pedRefs.current[i];
+      if (!m) continue;
+      const angle = p.ph + elapsed * 0.55;
+      m.position.set(p.bx + Math.cos(angle) * p.rad, 0.9, p.bz + Math.sin(angle) * p.rad);
+    }
+
+    // 5. Dropped Bundle Bounce Physics (pooled meshes, zero React re-renders)
+    for (let i = 0; i < MAX_DROPPED_POOL; i++) {
+      const mesh = droppedRefs.current[i];
+      if (!mesh) continue;
+      const db = liveSim.droppedBundles[i];
+      if (!db) {
+        mesh.visible = false;
+        continue;
+      }
+      mesh.visible = true;
+      if (db.y > 0.55 || db.vy > 0) {
+        db.vy -= 18 * dt;
+        db.x += db.vx * dt;
+        db.y += db.vy * dt;
+        db.z += db.vz * dt;
+        if (db.y < 0.55) {
+          db.y = 0.55;
+          db.vy *= -0.3;
+          db.vx *= 0.6;
+          db.vz *= 0.6;
+        }
+      }
+      mesh.position.set(db.x, db.y, db.z);
+      mesh.rotation.y += dt * 2.2;
+      (mesh.material as THREE.MeshStandardMaterial).color.set(CATEGORY_COLORS[db.bundle.category]);
+      (mesh.material as THREE.MeshStandardMaterial).emissive.set(CATEGORY_COLORS[db.bundle.category]);
+    }
+
+    // 6. Winter Chors State Machine
+    if (!isShiftActive) return;
+    for (let i = 0; i < liveSim.chors.length; i++) {
+      const c = liveSim.chors[i];
+      const grp = chorGroupRefs.current[i];
+      const badge = chorBadgeRefs.current[i];
+      const stolen = chorStolenRefs.current[i];
+      if (!grp) continue;
+
+      const distVan = Math.hypot(c.x - liveSim.vanX, c.z - liveSim.vanZ);
+
+      if (c.state === 'PATROL') {
+        if (store.vanCargo.length > 0 && distVan < 28 && Math.abs(liveSim.vanSpeed) < 11) {
+          c.state = 'STALK';
+          sfx.alert();
+          store.pushToast('Winter Chor stalking your van! Press Space to Honk!', 'error');
+        } else {
+          const dx = c.targetX - c.x;
+          const dz = c.targetZ - c.z;
+          const l = Math.hypot(dx, dz) || 1;
+          if (l < 3) {
+            c.targetX = c.homeX + (Math.random() - 0.5) * 60;
+            c.targetZ = c.homeZ + (Math.random() - 0.5) * 60;
+          } else {
+            c.x += (dx / l) * 5.2 * dt;
+            c.z += (dz / l) * 5.2 * dt;
+            c.angle = Math.atan2(-dx, -dz);
+          }
+        }
+      } else if (c.state === 'STALK') {
+        const dx = liveSim.vanX - c.x;
+        const dz = liveSim.vanZ - c.z;
+        const l = Math.hypot(dx, dz) || 1;
+        c.x += (dx / l) * 9.5 * dt;
+        c.z += (dz / l) * 9.5 * dt;
+        c.angle = Math.atan2(-dx, -dz);
+        if (distVan < 3.8 && store.vanCargo.length > 0) {
+          const stolenBundle = store.stealTopBundle();
+          if (stolenBundle) {
+            c.stolenBundle = stolenBundle;
+            c.state = 'FLEE';
+            c.timer = 14;
+            if (stolen) {
+              (stolen.material as THREE.MeshBasicMaterial).color.set(CATEGORY_COLORS[stolenBundle.category]);
+            }
+          }
+        } else if (distVan > 40) {
+          c.state = 'PATROL';
+        }
+      } else if (c.state === 'FLEE') {
+        c.timer -= dt;
+        const dx = c.x - liveSim.vanX;
+        const dz = c.z - liveSim.vanZ;
+        const l = Math.hypot(dx, dz) || 1;
+        c.x += (dx / l) * 10.5 * dt;
+        c.z += (dz / l) * 10.5 * dt;
+        c.angle = Math.atan2(-dx, -dz);
+
+        const bumpDist =
+          store.mode === 'driving'
+            ? distVan
+            : Math.hypot(c.x - liveSim.walkerX, c.z - liveSim.walkerZ);
+        if (bumpDist < 4.8 && c.stolenBundle) {
+          store.recoverChorBundle(c.stolenBundle);
+          c.stolenBundle = null;
+          c.state = 'SCARED';
+          c.timer = 6;
+        } else if (c.timer <= 0) {
+          c.stolenBundle = null;
+          c.state = 'PATROL';
+        }
+      } else if (c.state === 'SCARED') {
+        c.timer -= dt;
+        const dx = c.x - liveSim.vanX;
+        const dz = c.z - liveSim.vanZ;
+        const l = Math.hypot(dx, dz) || 1;
+        c.x += (dx / l) * 13 * dt;
+        c.z += (dz / l) * 13 * dt;
+        c.angle = Math.atan2(-dx, -dz);
+        if (c.timer <= 0) c.state = 'PATROL';
+      }
+
+      grp.position.set(c.x, 0, c.z);
+      grp.rotation.y = c.angle;
+      if (badge) badge.visible = c.state === 'STALK' || c.state === 'FLEE';
+      if (stolen) stolen.visible = c.state === 'FLEE';
+    }
+  });
+
+  return (
+    <group>
+      {/* Chai Stalls + Steam Puffs */}
+      {layout.chaiCoords.map((cc, idx) => (
+        <group key={idx}>
+          <mesh position={[cc.x, 1.6, cc.z]}>
+            <boxGeometry args={[4, 3.2, 3]} />
+            <meshLambertMaterial color="#9a3412" flatShading />
+          </mesh>
+          <mesh position={[cc.x, 3.2, cc.z]}>
+            <boxGeometry args={[4.4, 0.35, 3.4]} />
+            <meshBasicMaterial color="#fb923c" />
+          </mesh>
+          {[0, 1, 2].map((s) => (
+            <mesh
+              key={s}
+              ref={(el) => {
+                steamRefs.current[idx * 3 + s] = el;
+              }}
+              position={[cc.x + (s - 1) * 0.5, 3.5 + s * 1.3, cc.z]}
+            >
+              <boxGeometry args={[0.7, 0.7, 0.7]} />
+              <meshBasicMaterial color="#e2e8f0" transparent opacity={0.4} />
+            </mesh>
+          ))}
+        </group>
+      ))}
+
+      {/* Black Ice Patches */}
+      {layout.icePatches.map((p, idx) => (
+        <mesh key={idx} position={[p.x, 0.17, p.z]} rotation={[-Math.PI / 2, 0, 0]}>
+          <circleGeometry args={[p.r, 24]} />
+          <meshStandardMaterial color="#7dd3fc" emissive="#0369a1" emissiveIntensity={0.35} roughness={0.08} metalness={0.75} />
+        </mesh>
+      ))}
+
+      {/* Spike Debris Barricades */}
+      {layout.spikeHazards.map((sp, idx) => (
+        <group key={idx} position={[sp.x, 0, sp.z]}>
+          <mesh position={[0, 0.5, 0]}>
+            <boxGeometry args={[5.2, 0.9, 1.4]} />
+            <meshStandardMaterial color="#f97316" emissive="#7c2d12" emissiveIntensity={0.45} />
+          </mesh>
+          {[-1.8, 0, 1.8].map((ox) => (
+            <mesh key={ox} position={[ox, 0.6, 0.95]}>
+              <coneGeometry args={[0.45, 1.2, 6]} />
+              <meshBasicMaterial color="#f43f5e" />
+            </mesh>
+          ))}
+        </group>
+      ))}
+
+      {/* Speed Breakers */}
+      {layout.speedBreakers.map((sb, idx) => (
+        <mesh key={idx} position={[sb.x, 0.25, sb.z]} rotation={[0, sb.rot, 0]}>
+          <boxGeometry args={[9, 0.45, 1.6]} />
+          <meshBasicMaterial color="#facc15" />
+        </mesh>
+      ))}
+
+      {/* Traffic Lights */}
+      {layout.trafficLightPositions.map((pos, idx) => (
+        <group key={idx} position={[pos.x + 8, 0, pos.z + 8]}>
+          <mesh position={[0, 3.5, 0]}>
+            <cylinderGeometry args={[0.22, 0.28, 7, 6]} />
+            <meshLambertMaterial color="#64748b" />
+          </mesh>
+          <mesh position={[0, 6.6, 0]}>
+            <boxGeometry args={[1.4, 3.2, 0.9]} />
+            <meshLambertMaterial color="#111827" />
+          </mesh>
+          <mesh position={[0, 7.5, 0.5]}>
+            <sphereGeometry args={[0.35, 8, 8]} />
+            <meshBasicMaterial
+              ref={(m) => {
+                tlRefs.current[idx].rMat = m;
+              }}
+              color="#3f0a0a"
+            />
+          </mesh>
+          <mesh position={[0, 6.6, 0.5]}>
+            <sphereGeometry args={[0.35, 8, 8]} />
+            <meshBasicMaterial
+              ref={(m) => {
+                tlRefs.current[idx].yMat = m;
+              }}
+              color="#3f2e0a"
+            />
+          </mesh>
+          <mesh position={[0, 5.7, 0.5]}>
+            <sphereGeometry args={[0.35, 8, 8]} />
+            <meshBasicMaterial
+              ref={(m) => {
+                tlRefs.current[idx].gMat = m;
+              }}
+              color="#22c55e"
+            />
+          </mesh>
+        </group>
+      ))}
+
+      {/* AI Traffic Cars */}
+      {layout.aiCarPairs.map((cp, idx) => (
+        <mesh
+          key={idx}
+          ref={(el) => {
+            aiCarRefs.current[idx] = el;
+          }}
+          castShadow
+        >
+          <boxGeometry args={[2.1, 1.5, 4.0]} />
+          <meshLambertMaterial color={cp.color} flatShading />
+        </mesh>
+      ))}
+
+      {/* Ambient Pedestrians */}
+      {layout.pedestrianBases.map((p, idx) => (
+        <mesh
+          key={idx}
+          ref={(el) => {
+            pedRefs.current[idx] = el;
+          }}
+          position={[p.bx, 0.9, p.bz]}
+        >
+          <cylinderGeometry args={[0.35, 0.5, 1.8, 6]} />
+          <meshLambertMaterial color={p.color} flatShading />
+        </mesh>
+      ))}
+
+      {/* Pooled Dropped Bundles */}
+      {Array.from({ length: MAX_DROPPED_POOL }).map((_, idx) => (
+        <mesh
+          key={idx}
+          ref={(el) => {
+            droppedRefs.current[idx] = el;
+          }}
+          visible={false}
+        >
+          <boxGeometry args={[1.15, 0.9, 1.15]} />
+          <meshStandardMaterial color="#f59e0b" emissive="#f59e0b" emissiveIntensity={0.65} />
+        </mesh>
+      ))}
+
+      {/* 3 Winter Chors */}
+      {liveSim.chors.map((c, idx) => (
+        <group
+          key={c.id}
+          ref={(el) => {
+            chorGroupRefs.current[idx] = el;
+          }}
+          position={[c.x, 0, c.z]}
+        >
+          <mesh position={[0, 1.15, 0]} castShadow>
+            <cylinderGeometry args={[0.55, 0.85, 2.3, 6]} />
+            <meshStandardMaterial color="#581c87" emissive="#3b0764" emissiveIntensity={0.7} flatShading />
+          </mesh>
+          <mesh position={[0, 2.6, 0]}>
+            <coneGeometry args={[0.75, 1.2, 6]} />
+            <meshLambertMaterial color="#3b0764" flatShading />
+          </mesh>
+          {[-0.22, 0.22].map((ex) => (
+            <mesh key={ex} position={[ex, 2.15, -0.58]}>
+              <boxGeometry args={[0.16, 0.12, 0.12]} />
+              <meshBasicMaterial color="#ff2a55" />
+            </mesh>
+          ))}
+          <mesh
+            ref={(el) => {
+              chorBadgeRefs.current[idx] = el;
+            }}
+            position={[0, 4.2, 0]}
+            visible={false}
+          >
+            <octahedronGeometry args={[0.55, 0]} />
+            <meshBasicMaterial color="#f43f5e" />
+          </mesh>
+          <mesh
+            ref={(el) => {
+              chorStolenRefs.current[idx] = el;
+            }}
+            position={[0, 3.4, 0]}
+            visible={false}
+          >
+            <boxGeometry args={[1.0, 0.8, 1.0]} />
+            <meshBasicMaterial color="#f59e0b" />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+}
