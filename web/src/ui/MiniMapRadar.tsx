@@ -109,6 +109,32 @@ function renderStaticTown(layout: WorldLayout, size: number): HTMLCanvasElement 
     ctx.beginPath();
     ctx.arc(px, py, sp.r * scale, 0, Math.PI * 2);
     ctx.fill();
+    // Main 2-story shelter lodge footprint + fenced yard border
+    if (sp.id === 'S1') {
+      // Expanded S1 Pine Ridge Sanctuary Campus (114x86)
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(px - 18 * scale, py - 62 * scale, 114 * scale, 86 * scale);
+      ctx.fillStyle = 'rgba(180, 198, 217, 0.22)';
+      ctx.fillRect(px - 18 * scale, py - 62 * scale, 114 * scale, 86 * scale);
+      ctx.fillStyle = '#7a4236';
+      ctx.fillRect(px - 10 * scale, py - 9 * scale, 20 * scale, 10 * scale); // Main lodge
+      ctx.fillStyle = '#5a4a3d';
+      ctx.fillRect(px + 28 * scale, py - 33 * scale, 20 * scale, 10 * scale); // Dorm
+      ctx.fillStyle = '#6e3b30';
+      ctx.fillRect(px + 57 * scale, py - 32 * scale, 22 * scale, 12 * scale); // Dining Hall
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(px + 29 * scale, py - 1 * scale, 13 * scale, 9 * scale); // Medical Tent
+      ctx.fillStyle = '#8f7259';
+      ctx.fillRect(px + 66 * scale, py - 1 * scale, 16 * scale, 10 * scale); // Barn
+    } else {
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(px - 18 * scale, py - 14 * scale, 36 * scale, 28 * scale);
+      ctx.fillStyle = '#7a4236';
+      ctx.fillRect(px - 10 * scale, py - 9 * scale, 20 * scale, 10 * scale);
+    }
+    ctx.fillStyle = 'rgba(203,213,225,0.28)';
   }
 
   // H0 Riverfront dock piers
@@ -192,11 +218,15 @@ function renderStaticTown(layout: WorldLayout, size: number): HTMLCanvasElement 
     ctx.fillStyle =
       b.archetype === 'shop'
         ? 'rgba(251,191,36,0.34)'
-        : b.archetype === 'midrise'
-          ? 'rgba(148,163,184,0.45)'
+        : b.archetype === 'civic'
+          ? 'rgba(148,163,184,0.48)'
           : b.archetype === 'industrial'
             ? 'rgba(56,189,248,0.30)'
-            : 'rgba(203,213,225,0.38)';
+            : b.archetype === 'residential'
+              ? 'rgba(214,200,178,0.42)'
+              : b.archetype === 'woodsman'
+                ? 'rgba(180,140,104,0.40)'
+                : 'rgba(203,213,225,0.40)';
     ctx.fillRect((-b.w * scale) / 2, (-b.d * scale) / 2, b.w * scale, b.d * scale);
     ctx.restore();
   }
@@ -213,11 +243,47 @@ function renderStaticTown(layout: WorldLayout, size: number): HTMLCanvasElement 
     ctx.restore();
   }
 
-  // H0 Hub dot
-  const [hx, hy] = w2c(NODES.H0.x, NODES.H0.z, size);
+  // Expanded H0 Riverfront Industrial Campus footprint (West Core + East Annex + Flush H0_GATE driveway!)
+  {
+    // West Core slab: local x∈[-68,32], z∈[-48,24]
+    const [wx0, wy0] = w2c(NODES.H0.x - 68, NODES.H0.z - 48, size);
+    ctx.fillStyle = 'rgba(130, 142, 155, 0.34)';
+    ctx.fillRect(wx0, wy0, 100 * scale, 72 * scale);
+    ctx.strokeStyle = 'rgba(217, 140, 36, 0.72)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(wx0, wy0, 100 * scale, 72 * scale);
+    // East Riverfront Annex slab: local x∈[32,112], z∈[-86,24]
+    const [ex0, ey0] = w2c(NODES.H0.x + 32, NODES.H0.z - 86, size);
+    ctx.fillStyle = 'rgba(110, 124, 140, 0.34)';
+    ctx.fillRect(ex0, ey0, 80 * scale, 110 * scale);
+    ctx.strokeRect(ex0, ey0, 80 * scale, 110 * scale);
+    // Flush south gate driveway connecting to H0_GATE
+    const [gx0, gy0] = w2c(NODES.H0.x - 14, NODES.H0.z + 24, size);
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(gx0, gy0, 28 * scale, 28 * scale);
+    // Main Sorting Warehouse
+    const [whx, why] = w2c(NODES.H0.x - 21, NODES.H0.z - 25, size);
+    ctx.fillStyle = '#4c5760';
+    ctx.fillRect(whx, why, 24 * scale, 14 * scale);
+    // Overflow Storage Annex B
+    const [anx, any] = w2c(NODES.H0.x + 69, NODES.H0.z - 31, size);
+    ctx.fillStyle = '#5a6978';
+    ctx.fillRect(anx, any, 26 * scale, 14 * scale);
+    // Maintenance Bay
+    const [mx, my] = w2c(NODES.H0.x + 12.5, NODES.H0.z - 7.5, size);
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(mx, my, 12 * scale, 11 * scale);
+    // Yellow gantry crane indicator
+    const [crx, cry] = w2c(NODES.H0.x + 44, NODES.H0.z - 80, size);
+    ctx.fillStyle = '#eab308';
+    ctx.fillRect(crx, cry, 16 * scale, 8 * scale);
+  }
+
+  // H0 Hub dot (centered on open yard apron)
+  const [hx, hy] = w2c(NODES.H0.x, NODES.H0.z + 10, size);
   ctx.fillStyle = '#22d3ee';
   ctx.beginPath();
-  ctx.arc(hx, hy, 5.5, 0, Math.PI * 2);
+  ctx.arc(hx, hy, 4.5, 0, Math.PI * 2);
   ctx.fill();
 
   return off;

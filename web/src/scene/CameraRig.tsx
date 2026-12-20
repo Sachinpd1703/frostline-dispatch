@@ -51,19 +51,27 @@ export function CameraRig() {
         liveSim.freeCamPitch = THREE.MathUtils.clamp(liveSim.freeCamPitch - dy * 0.0045, -1.52, 1.52);
       } else if (role === 2) {
         liveSim.volCamYawOffset -= dx * 0.006;
-        liveSim.volCamPitch = THREE.MathUtils.clamp(liveSim.volCamPitch + dy * 0.005, 0.06, 1.25);
+        if (useGameStore.getState().mode === 'onFoot') {
+          liveSim.footCamPitch = THREE.MathUtils.clamp(liveSim.footCamPitch + dy * 0.0045, 0.06, 1.05);
+        } else {
+          liveSim.volCamPitch = THREE.MathUtils.clamp(liveSim.volCamPitch + dy * 0.005, 0.06, 1.25);
+        }
         liveSim.volCamLastDragAt = performance.now();
       } else if (role === 3) {
         liveSim.dispAngle -= dx * 0.005;
       }
     };
     const onWheel = (e: WheelEvent) => {
-      const { role, freeCam } = useGameStore.getState();
+      const { role, freeCam, mode } = useGameStore.getState();
       if (freeCam) {
         const factor = e.deltaY > 0 ? 0.85 : 1.18;
         liveSim.freeCamSpeed = THREE.MathUtils.clamp(liveSim.freeCamSpeed * factor, 12, 320);
       } else if (role === 2) {
-        liveSim.volCamDist = THREE.MathUtils.clamp(liveSim.volCamDist + e.deltaY * 0.03, 10, 44);
+        if (mode === 'onFoot') {
+          liveSim.footCamDist = THREE.MathUtils.clamp(liveSim.footCamDist + e.deltaY * 0.015, 4.5, 18);
+        } else {
+          liveSim.volCamDist = THREE.MathUtils.clamp(liveSim.volCamDist + e.deltaY * 0.03, 8, 36);
+        }
       } else if (role === 3) {
         liveSim.dispDist = THREE.MathUtils.clamp(liveSim.dispDist + e.deltaY * 0.35, 160, 620);
       }
@@ -72,8 +80,13 @@ export function CameraRig() {
       const { role, freeCam, mode } = useGameStore.getState();
       if (role === 2 && !freeCam) {
         liveSim.volCamYawOffset = mode === 'onFoot' ? liveSim.walkerAngle : 0;
-        liveSim.volCamPitch = 0.42;
-        liveSim.volCamDist = 20;
+        if (mode === 'onFoot') {
+          liveSim.footCamPitch = 0.24;
+          liveSim.footCamDist = 8.5;
+        } else {
+          liveSim.volCamPitch = 0.34;
+          liveSim.volCamDist = 10;
+        }
       }
     };
     const onContextMenu = (e: MouseEvent) => {
@@ -86,8 +99,13 @@ export function CameraRig() {
         if (e.code === 'Space' && st.freeCam) e.preventDefault();
         if (e.code === 'KeyV' && st.role === 2 && !st.freeCam) {
           liveSim.volCamYawOffset = st.mode === 'onFoot' ? liveSim.walkerAngle : 0;
-          liveSim.volCamPitch = 0.42;
-          liveSim.volCamDist = 20;
+          if (st.mode === 'onFoot') {
+            liveSim.footCamPitch = 0.24;
+            liveSim.footCamDist = 8.5;
+          } else {
+            liveSim.volCamPitch = 0.42;
+            liveSim.volCamDist = 20;
+          }
         }
       }
       keysHeld[e.code] = true;
@@ -199,10 +217,10 @@ export function CameraRig() {
       _desiredPos.set(Math.cos(angle) * 380, 210, Math.sin(angle) * 380);
       _lookAt.set(0, 0, 0);
     } else if (role === 1) {
-      // [1] Supply Team — Angled H0 Dock camera
+      // [1] Supply Team — Wide hero front-apron view framing the full expanded H0 riverfront campus
       const h0Y = getDriveHeight(NODES.H0.x, NODES.H0.z);
-      _desiredPos.set(NODES.H0.x + 28, h0Y + 26, NODES.H0.z - 38);
-      _lookAt.set(NODES.H0.x - 8, h0Y + 3, NODES.H0.z + 4);
+      _desiredPos.set(NODES.H0.x + 56, h0Y + 42, NODES.H0.z + 64);
+      _lookAt.set(NODES.H0.x + 18, h0Y + 4, NODES.H0.z - 16);
     } else if (role === 2) {
       // [2] Volunteer — Mouse-orbitable & zoomable chase cam (driving + on-foot)
       const idleMs = performance.now() - liveSim.volCamLastDragAt;
@@ -224,12 +242,15 @@ export function CameraRig() {
         );
       } else {
         const wY = getDriveHeight(liveSim.walkerX, liveSim.walkerZ);
-        const horiz = Math.cos(liveSim.volCamPitch) * Math.min(liveSim.volCamDist, 32);
+        const horiz = Math.cos(liveSim.footCamPitch) * liveSim.footCamDist;
         const cx = liveSim.walkerX + Math.sin(liveSim.volCamYawOffset) * horiz;
         const cz = liveSim.walkerZ + Math.cos(liveSim.volCamYawOffset) * horiz;
-        const camY = Math.max(getDriveHeight(cx, cz) + 1.8, wY + Math.sin(liveSim.volCamPitch) * Math.min(liveSim.volCamDist, 32) + 1.8);
+        const camY = Math.max(
+          getDriveHeight(cx, cz) + 1.4,
+          wY + Math.sin(liveSim.footCamPitch) * liveSim.footCamDist + 1.65
+        );
         _desiredPos.set(cx, camY, cz);
-        _lookAt.set(liveSim.walkerX, wY + 2.0, liveSim.walkerZ);
+        _lookAt.set(liveSim.walkerX, wY + 2.35, liveSim.walkerZ);
       }
     } else {
       // [3] Dispatcher — Orbitable & zoomable aerial town camera
@@ -243,7 +264,14 @@ export function CameraRig() {
       _lookAt.set(0, 0, 0);
     }
 
-    const alpha = Math.min(1, dt * 6);
+    // Smooth dynamic FOV (48° close chase driving & on-foot, 50° other modes)
+    const targetFov = role === 2 && !freeCam ? 48 : 50;
+    if (camera instanceof THREE.PerspectiveCamera && Math.abs(camera.fov - targetFov) > 0.05) {
+      camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, Math.min(1, dt * 6));
+      camera.updateProjectionMatrix();
+    }
+
+    const alpha = Math.min(1, dt * (role === 2 && mode === 'onFoot' ? 8 : 6));
     camera.position.lerp(_desiredPos, alpha);
     _currentLook.lerp(_lookAt, alpha);
     camera.lookAt(_currentLook);

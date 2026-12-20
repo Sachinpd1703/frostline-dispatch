@@ -35,7 +35,7 @@ export function HUD({ layout }: { layout: WorldLayout }) {
   const flatTire = useGameStore((s) => s.flatTire);
   const localBonusScore = useGameStore((s) => s.localBonusScore);
   const localDeliveries = useGameStore((s) => s.localDeliveries);
-  const autoDrive = useGameStore((s) => s.autoDrive);
+  const autoStockActive = useGameStore((s) => s.autoStockActive);
   const highlightedBundleId = useGameStore((s) => s.highlightedBundleId);
   const reroutePrompt = useGameStore((s) => s.reroutePrompt);
   const toasts = useGameStore((s) => s.toasts);
@@ -44,7 +44,6 @@ export function HUD({ layout }: { layout: WorldLayout }) {
   const hudMetrics = useGameStore((s) => s.hudMetrics);
 
   const setRole = useGameStore((s) => s.setRole);
-  const setAutoDrive = useGameStore((s) => s.setAutoDrive);
   const freeCam = useGameStore((s) => s.freeCam);
   const freeCamFog = useGameStore((s) => s.freeCamFog);
   const toggleFreeCam = useGameStore((s) => s.toggleFreeCam);
@@ -244,9 +243,6 @@ export function HUD({ layout }: { layout: WorldLayout }) {
   const readyBundles = bundles.filter((b) => b.status === 'ready');
   const totalScore = meta.score + localBonusScore;
   const totalDeliveries = Math.max(meta.peopleWarmed, localDeliveries);
-
-  const activeList = mode === 'driving' ? vanCargo : footCargo;
-  const activeMax = mode === 'driving' ? MAX_VAN_CARGO : MAX_FOOT_CARGO;
   const repairDashOffset = 226.2 * (1 - hudMetrics.repairPct / 100);
 
   return (
@@ -521,15 +517,10 @@ export function HUD({ layout }: { layout: WorldLayout }) {
                   Claim {b.category}
                 </button>
               ))}
-              {vanCargo.length > 0 && (
-                <button
-                  onClick={() => setAutoDrive(!autoDrive)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
-                    autoDrive ? 'bg-emerald-400 text-slate-950' : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
-                  }`}
-                >
-                  {autoDrive ? 'Auto-Drive: ON' : 'Auto-Drive'}
-                </button>
+              {autoStockActive && (
+                <span className="rounded-lg border border-cyan-400/45 bg-cyan-950/75 px-2 py-1 text-[10px] font-bold text-cyan-200">
+                  AUTO-STOCK
+                </span>
               )}
             </div>
           )}
@@ -541,7 +532,11 @@ export function HUD({ layout }: { layout: WorldLayout }) {
               </span>
               <span className="opacity-40">&bull;</span>
               <span>
-                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">E</kbd> Exit / Load / Repair
+                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">E</kbd> Enter/Exit/Claim
+              </span>
+              <span className="opacity-40">&bull;</span>
+              <span>
+                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">Shift+E</kbd> Repair Tire
               </span>
               <span className="opacity-40">&bull;</span>
               <span>
@@ -583,24 +578,47 @@ export function HUD({ layout }: { layout: WorldLayout }) {
 
           <div>
             <div className="flex justify-between text-[9px] uppercase font-bold text-slate-400 mb-1">
-              <span>{mode === 'driving' ? 'Van Cargo' : 'In Arms'}</span>
+              <span>Van Cargo</span>
               <span className="font-mono text-sky-300">
-                {activeList.length}/{activeMax}
+                {vanCargo.length}/{MAX_VAN_CARGO}
               </span>
             </div>
             <div className="grid grid-cols-6 gap-1">
               {Array.from({ length: MAX_VAN_CARGO }).map((_, i) => {
-                const b = activeList[i];
+                const b = vanCargo[i];
                 return (
                   <div
                     key={i}
-                    className={`h-3 rounded-sm border border-slate-700 ${i >= activeMax ? 'opacity-20' : ''}`}
+                    className="h-3 rounded-sm border border-slate-700"
                     style={b ? { backgroundColor: CATEGORY_COLORS[b.category] } : undefined}
                   />
                 );
               })}
             </div>
           </div>
+
+          {mode === 'onFoot' && (
+            <div>
+              <div className="flex justify-between text-[9px] uppercase font-bold text-slate-400 mb-1">
+                <span>In Arms</span>
+                <span className="font-mono text-amber-300">
+                  {footCargo.length}/{MAX_FOOT_CARGO}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {Array.from({ length: MAX_FOOT_CARGO }).map((_, i) => {
+                  const b = footCargo[i];
+                  return (
+                    <div
+                      key={i}
+                      className="h-2.5 rounded-sm border border-slate-700"
+                      style={b ? { backgroundColor: CATEGORY_COLORS[b.category] } : undefined}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div>
             <div className="flex justify-between text-[9px] uppercase font-bold text-slate-400 mb-0.5">

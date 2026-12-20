@@ -105,12 +105,12 @@ function sampleRiverDist(x: number, z: number): { dist: number; halfW: number } 
 }
 
 const FLAT_APRONS: Array<{ x: number; z: number; y: number; rInner: number; rOuter: number }> = [
-  { x: -200, z: 290, y: 0.6, rInner: 40, rOuter: 82 },  // H0 Industrial Dock Yard
+  { x: -178, z: 266, y: 0.6, rInner: 96, rOuter: 132 }, // Expanded H0 Riverfront Campus
   { x: -250, z: -48, y: 3.6, rInner: 30, rOuter: 74 },  // M1 Old Market Plaza
   { x: 215, z: -30, y: 4.2, rInner: 46, rOuter: 88 },   // C1 Clock Tower Roundabout
-  { x: 52, z: -352, y: 14.5, rInner: 24, rOuter: 62 },  // S1 Pine Ridge Shelter
-  { x: 382, z: -105, y: 4.8, rInner: 22, rOuter: 58 },  // S2 Civic East Shelter
-  { x: 345, z: 295, y: 5.8, rInner: 26, rOuter: 66 },   // S3 Residential Courtyard
+  { x: 92, z: -368, y: 14.5, rInner: 62, rOuter: 98 },  // Expanded S1 Pine Ridge Sanctuary Campus
+  { x: 382, z: -105, y: 4.8, rInner: 32, rOuter: 74 },  // S2 Civic East Shelter Campus
+  { x: 345, z: 295, y: 5.8, rInner: 34, rOuter: 82 },   // S3 Residential Shelter Campus
 ];
 
 /**

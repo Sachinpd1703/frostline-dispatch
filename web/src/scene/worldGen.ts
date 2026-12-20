@@ -117,21 +117,22 @@ export const NODES = {
   RS_SW: { x: 225, z: 420 },
   RS_S: { x: 345, z: 430 },
   RS_SE: { x: 435, z: 375 },
-  RS_E: { x: 445, z: 240 },
+  RS_E: { x: 445, z: 265 },
   RS_NE: { x: 420, z: 170 },
-  S3_N: { x: 345, z: 263 },
-  S3_E: { x: 377, z: 295 },
-  S3_S: { x: 345, z: 327 },
-  S3_W: { x: 313, z: 295 },
+  S3_N: { x: 345, z: 251 },
+  S3_E: { x: 389, z: 295 },
+  S3_S: { x: 345, z: 339 },
+  S3_W: { x: 301, z: 295 },
   S3: { x: 345, z: 295 }, // OFF-ROAD courtyard landmark
 
-  // Riverfront & Industrial Hub (H0 quay + service loop)
+  // Riverfront & Industrial Hub (H0 off-road fenced compound + south gate anchor!)
   IND_W: { x: -310, z: 300 },
   IND_SW: { x: -245, z: 385 },
-  IND_S: { x: -155, z: 425 },
+  IND_S: { x: -200, z: 428 },
   IND_E: { x: -45, z: 315 },
   IND_N: { x: -75, z: 185 },
-  H0: { x: -200, z: 290 },
+  H0_GATE: { x: -200, z: 342 },
+  H0: { x: -200, z: 290 }, // OFF-ROAD fenced logistics compound!
 } as const;
 
 export type NodeKey = keyof typeof NODES;
@@ -247,27 +248,24 @@ export const ROAD_EDGES: RoadEdge[] = [
   { a: 'RS_E', b: 'R7', w: 11, district: 'residential' },
   { a: 'RS_SW', b: 'R9', w: 11, district: 'residential' },
 
-  // Riverfront & Industrial Hub (H0 quay, square connectors to Ring Highway)
+  // Riverfront & Industrial Hub (clean perimeter loop around fenced H0 compound!)
   { a: 'WB_E', b: 'IND_W', w: 13.5, district: 'industrial' },
-  { a: 'IND_W', b: 'H0', w: 14, district: 'industrial' },
-  { a: 'H0', b: 'IND_N', w: 13.5, district: 'industrial' },
-  { a: 'IND_N', b: 'CB_E', w: 14, district: 'industrial' },
   { a: 'IND_W', b: 'IND_SW', w: 12.5, district: 'industrial' },
   { a: 'IND_SW', b: 'R11', w: 12.5, district: 'industrial' },
+  { a: 'H0_GATE', b: 'IND_S', w: 13.5, district: 'industrial' },
+  { a: 'H0_GATE', b: 'IND_E', w: 14, district: 'industrial' },
   { a: 'IND_SW', b: 'IND_S', w: 12.5, district: 'industrial' },
-  { a: 'H0', b: 'IND_S', w: 13, district: 'industrial' },
-  { a: 'IND_S', b: 'IND_E', w: 12.5, district: 'industrial' },
   { a: 'IND_E', b: 'R10', w: 12.5, district: 'industrial' },
-  { a: 'H0', b: 'IND_E', w: 13, district: 'industrial' },
-  { a: 'IND_E', b: 'IND_N', w: 12, district: 'industrial' },
+  { a: 'IND_E', b: 'IND_N', w: 13, district: 'industrial' },
+  { a: 'IND_N', b: 'CB_E', w: 14, district: 'industrial' },
   { a: 'IND_E', b: 'CV_SW', w: 12.5, district: 'industrial' },
 ];
 
 /** Rounded cobblestone courtyard plazas beneath off-road shelters S1, S2, S3 */
 export const SHELTER_PLAZAS: Array<{ id: 'S1' | 'S2' | 'S3'; x: number; z: number; r: number; tint: string }> = [
-  { id: 'S1', x: NODES.S1.x, z: NODES.S1.z, r: 19, tint: '#cbd5e1' },
-  { id: 'S2', x: NODES.S2.x, z: NODES.S2.z, r: 19, tint: '#cbd5e1' },
-  { id: 'S3', x: NODES.S3.x, z: NODES.S3.z, r: 23, tint: '#d6c5b3' },
+  { id: 'S1', x: NODES.S1.x, z: NODES.S1.z, r: 24, tint: '#cbd5e1' },
+  { id: 'S2', x: NODES.S2.x, z: NODES.S2.z, r: 26, tint: '#cbd5e1' },
+  { id: 'S3', x: NODES.S3.x, z: NODES.S3.z, r: 25, tint: '#d6c5b3' },
 ];
 
 /** 6 curving scenic highway exits matching reference-resources/road-map(1200x1200).jpeg */
@@ -655,7 +653,7 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-export type BuildingArchetype = 'cottage' | 'shop' | 'midrise' | 'industrial';
+export type BuildingArchetype = 'woodsman' | 'alpine' | 'shop' | 'civic' | 'residential' | 'industrial';
 
 export interface BuildingInstance {
   x: number;
@@ -666,6 +664,7 @@ export interface BuildingInstance {
   rotY: number;
   color: string;
   archetype: BuildingArchetype;
+  variant: 0 | 1 | 2;
   hasWindow: boolean;
   awningColor: string | null;
 }
@@ -688,11 +687,11 @@ export interface WorldLayout {
   hills: Array<{ x: number; z: number; rx: number; ry: number; rz: number; rot: number }>;
   drifts: Array<{ x: number; z: number; rx: number; ry: number; rz: number; rot: number }>;
   lamps: LampInstance[];
-  chaiCoords: Pt2[];
+  chaiCoords: Array<{ x: number; z: number; rotY: number }>;
   icePatches: Array<{ x: number; z: number; r: number }>;
-  spikeHazards: Array<{ x: number; z: number; r: number }>;
+  spikeHazards: Array<{ x: number; z: number; rot: number; r: number }>;
   speedBreakers: Array<{ x: number; z: number; rot: number; r: number }>;
-  trafficLightPositions: Pt2[];
+  trafficLightPositions: Array<{ x: number; z: number; rotY: number }>;
   aiCarPairs: Array<{ a: Pt2; b: Pt2; color: string; offset: number }>;
   pedestrianBases: Array<{ bx: number; bz: number; ph: number; rad: number; color: string }>;
 }
@@ -731,12 +730,25 @@ function nearAnyRoad(x: number, z: number, pad: number, skipEdge?: RoadEdge): bo
   return false;
 }
 
+function isInsideH0Campus(x: number, z: number, pad: number): boolean {
+  // Full stepped riverfront campus: West core + East Annex / Container Terminal
+  if (x >= -274 - pad && x <= -84 + pad && z >= 238 - pad && z <= 332 + pad) return true;
+  if (x >= -174 - pad && x <= -84 + pad && z >= 194 - pad && z <= 332 + pad) return true;
+  return false;
+}
+
+function isInsideS1Campus(x: number, z: number, pad: number): boolean {
+  // Expanded S1 Pine Ridge Sanctuary (x∈[34,148], z∈[-414,-328])
+  return x >= 30 - pad && x <= 152 + pad && z >= -418 - pad && z <= -324 + pad;
+}
+
 function nearLandmark(x: number, z: number, pad: number): boolean {
+  if (isInsideH0Campus(x, z, pad)) return true;
+  if (isInsideS1Campus(x, z, pad)) return true;
   const clears: Array<{ x: number; z: number; r: number }> = [
-    { x: NODES.H0.x, z: NODES.H0.z, r: 36 },
-    { x: NODES.S1.x, z: NODES.S1.z, r: 22 },
-    { x: NODES.S2.x, z: NODES.S2.z, r: 22 },
-    { x: NODES.S3.x, z: NODES.S3.z, r: 24 },
+    { x: NODES.S1.x, z: NODES.S1.z, r: 26 },
+    { x: NODES.S2.x, z: NODES.S2.z, r: 28 },
+    { x: NODES.S3.x, z: NODES.S3.z, r: 26 },
     { x: ROUNDABOUT_C1.x, z: ROUNDABOUT_C1.z, r: ROUNDABOUT_C1.radius + 14 },
     { x: NODES.M1.x, z: NODES.M1.z, r: 20 },
   ];
@@ -754,18 +766,77 @@ function isClear(x: number, z: number, pad: number): boolean {
   return true;
 }
 
+export function isSpotClearForYard(
+  x: number,
+  z: number,
+  ownerIdx: number,
+  buildings: BuildingInstance[],
+  roadPad = 1.15
+): boolean {
+  if (Math.abs(x) > WORLD_HALF - 20 || Math.abs(z) > WORLD_HALF - 20) return false;
+  if (nearRiver(x, z, 2.0)) return false;
+  if (nearAnyRoad(x, z, roadPad)) return false;
+  if (nearLandmark(x, z, 1.5)) return false;
+  for (let i = 0; i < buildings.length; i++) {
+    if (i === ownerIdx) continue;
+    const b = buildings[i];
+    const dx = x - b.x;
+    const dz = z - b.z;
+    const c = Math.cos(b.rotY);
+    const s = Math.sin(b.rotY);
+    const lx = dx * c - dz * s;
+    const lz = dx * s + dz * c;
+    if (Math.abs(lx) < b.w * 0.5 + 0.55 && Math.abs(lz) < b.d * 0.5 + 0.55) return false;
+  }
+  return true;
+}
+
 export function generateWorldLayout(seedStr: string): WorldLayout {
   const rng = mulberry32(hashString(seedStr)());
   const rand = (min: number, max: number) => min + rng() * (max - min);
   const pick = <T,>(arr: T[]): T => arr[Math.floor(rng() * arr.length)];
 
   const colliders: OBBCollider[] = [
-    // H0 Warehouse
-    { x: NODES.H0.x - 24, z: NODES.H0.z + 18, hw: 12.5, hd: 8.5, rotY: 0 },
-    // Off-road Shelters S1, S2, S3
-    { x: NODES.S1.x, z: NODES.S1.z, hw: 7.0, hd: 6.0, rotY: 0 },
-    { x: NODES.S2.x, z: NODES.S2.z, hw: 7.0, hd: 6.0, rotY: 0 },
-    { x: NODES.S3.x, z: NODES.S3.z, hw: 7.0, hd: 6.0, rotY: 0 },
+    // H0 West Logistics Core — Main Sorting Warehouse, Raised Loading Dock, Dispatch Office, Maintenance Bay walls & NW Containers
+    { x: NODES.H0.x - 9, z: NODES.H0.z - 18, hw: 12.2, hd: 7.2, rotY: 0 }, // Main Sorting Warehouse
+    { x: NODES.H0.x - 9, z: NODES.H0.z - 7.5, hw: 12.2, hd: 3.3, rotY: 0 }, // Raised Loading Dock Platform
+    { x: NODES.H0.x + 6.5, z: NODES.H0.z - 16, hw: 3.9, hd: 4.7, rotY: 0 }, // Dispatch & Control Office Tower
+    { x: NODES.H0.x + 24.2, z: NODES.H0.z - 2, hw: 0.6, hd: 5.8, rotY: 0 }, // Maintenance Bay east back wall
+    { x: NODES.H0.x + 18.5, z: NODES.H0.z - 7.6, hw: 6.2, hd: 0.6, rotY: 0 }, // Maintenance Bay north wall
+    { x: NODES.H0.x - 25.5, z: NODES.H0.z - 19, hw: 3.2, hd: 5.8, rotY: 0 }, // NW Shipping containers
+    // H0 East Riverfront Annex — Overflow Storage Annex, Container Terminal & Parked Support Van
+    { x: NODES.H0.x + 82, z: NODES.H0.z - 24, hw: 13.2, hd: 7.2, rotY: 0 }, // Annex B — Overflow Warehouse
+    { x: NODES.H0.x + 58, z: NODES.H0.z - 68, hw: 5.6, hd: 3.8, rotY: 0 }, // Container Cluster A
+    { x: NODES.H0.x + 86, z: NODES.H0.z - 66, hw: 5.6, hd: 3.8, rotY: 0 }, // Container Cluster B
+    { x: NODES.H0.x - 48, z: NODES.H0.z - 18, hw: 3.8, hd: 5.6, rotY: 0 }, // West Yard Container Stack
+    { x: NODES.H0.x + 68, z: NODES.H0.z + 4, hw: 2.2, hd: 3.6, rotY: 0 }, // Parked Support Fleet Van
+    // Expanded Stepped Perimeter Chain-Link Fence (wide 26u South Gate & West Service Gate left OPEN!)
+    { x: NODES.H0.x - 18, z: NODES.H0.z - 48, hw: 50, hd: 0.6, rotY: 0 }, // North-West fence
+    { x: NODES.H0.x + 32, z: NODES.H0.z - 67, hw: 0.6, hd: 19, rotY: 0 }, // Step fence to riverfront
+    { x: NODES.H0.x + 72, z: NODES.H0.z - 86, hw: 40, hd: 0.6, rotY: 0 }, // North-East riverfront fence
+    { x: NODES.H0.x + 112, z: NODES.H0.z - 31, hw: 0.6, hd: 55, rotY: 0 }, // East fence
+    { x: NODES.H0.x - 68, z: NODES.H0.z - 28, hw: 0.6, hd: 20, rotY: 0 }, // West-North fence
+    { x: NODES.H0.x - 68, z: NODES.H0.z + 15, hw: 0.6, hd: 9, rotY: 0 }, // West-South fence (gap z∈[-8,6])
+    { x: NODES.H0.x - 40.5, z: NODES.H0.z + 24, hw: 27.5, hd: 0.6, rotY: 0 }, // South-West fence
+    { x: NODES.H0.x + 62.5, z: NODES.H0.z + 24, hw: 49.5, hd: 0.6, rotY: 0 }, // South-East fence (gap x∈[-13,13])
+    // Off-road Shelter Campuses S1, S2, S3 (Lodge, Generator Shed & Side Container; front delivery apron wide open!)
+    ...[NODES.S1, NODES.S2, NODES.S3].flatMap((sh) => [
+      { x: sh.x, z: sh.z - 4.0, hw: 10.2, hd: 5.2, rotY: 0 }, // Main 2-story Lodge
+      { x: sh.x - 12.6, z: sh.z - 2.5, hw: 2.3, hd: 2.5, rotY: 0 }, // Generator Shed
+      { x: sh.x + 13.4, z: sh.z + 2.8, hw: 1.7, hd: 3.3, rotY: 0 }, // Side Shipping Container
+    ]),
+    // Expanded S1 Pine Ridge Sanctuary Wing (East & North)
+    { x: NODES.S1.x + 38, z: NODES.S1.z - 28, hw: 10.2, hd: 5.2, rotY: 0 }, // Dormitory Cabin
+    { x: NODES.S1.x + 68, z: NODES.S1.z - 26, hw: 11.2, hd: 6.2, rotY: 0 }, // Soup Kitchen / Dining Hall
+    { x: NODES.S1.x + 36, z: NODES.S1.z + 4, hw: 6.7, hd: 4.7, rotY: 0 }, // Medical First-Aid Tent
+    { x: NODES.S1.x + 74, z: NODES.S1.z + 4, hw: 8.2, hd: 5.2, rotY: 0 }, // Wood-Storage Barn
+    { x: NODES.S1.x + 84, z: NODES.S1.z - 46, hw: 3.8, hd: 3.8, rotY: 0 }, // Water Tower
+    { x: NODES.S1.x + 18, z: NODES.S1.z - 46, hw: 5.2, hd: 2.6, rotY: 0 }, // Fuel Tank
+    // S1 outer sanctuary perimeter fence (wide south gate open: local x∈[-6, 12]!)
+    { x: NODES.S1.x + 39, z: NODES.S1.z - 62, hw: 57, hd: 0.6, rotY: 0 }, // North fence
+    { x: NODES.S1.x - 18, z: NODES.S1.z - 19, hw: 0.6, hd: 43, rotY: 0 }, // West fence
+    { x: NODES.S1.x + 96, z: NODES.S1.z - 19, hw: 0.6, hd: 43, rotY: 0 }, // East fence
+    { x: NODES.S1.x + 54, z: NODES.S1.z + 24, hw: 42, hd: 0.6, rotY: 0 }, // South-East fence
     // C1 Clock Tower (inside spacious roundabout island)
     { x: ROUNDABOUT_C1.x, z: ROUNDABOUT_C1.z, hw: 4.8, hd: 4.8, rotY: 0 },
   ];
@@ -775,10 +846,25 @@ export function generateWorldLayout(seedStr: string): WorldLayout {
     buildings.some((b) => Math.hypot(x - b.x, z - b.z) < Math.max(b.w, b.d) * 0.52 + rad);
 
   const palByArch: Record<BuildingArchetype, string[]> = {
+    woodsman: ['#8b694a', '#7c5d41', '#947456'],
+    alpine: ['#c2b4a0', '#a9b5be', '#b8a08e'],
     shop: ['#d6b394', '#c9a398', '#b8b2a6', '#c29b82', '#d2b8a3'],
-    midrise: ['#94a3b8', '#a38d86', '#8d9bb0', '#7f8ea3', '#9aa6b5'],
-    cottage: ['#c2a88d', '#9fb3c8', '#b88b7a', '#9eb5a3', '#c7b8a1'],
+    civic: ['#b5bcc6', '#c4b8ac', '#a8b2c0', '#b8a298'],
+    residential: ['#c9bca8', '#b9ad9e', '#c2b4a3', '#d0c4b2'],
     industrial: ['#64748b', '#52657a', '#708090'],
+  };
+
+  const heightForVariant = (arch: BuildingArchetype, variant: 0 | 1 | 2): number => {
+    if (arch === 'woodsman') return variant === 1 ? rand(5.8, 6.8) : rand(5.4, 6.4);
+    if (arch === 'alpine') return variant === 1 ? rand(7.2, 8.6) : rand(6.8, 8.2);
+    if (arch === 'shop') return variant === 1 ? rand(8.6, 10.6) : rand(7.4, 9.6);
+    if (arch === 'civic') return variant === 1 ? rand(10.5, 13.0) : variant === 0 ? rand(10.0, 12.2) : rand(9.2, 11.4);
+    if (arch === 'residential') {
+      if (variant === 0) return rand(7.8, 9.4); // 2-story Duplex
+      if (variant === 1) return rand(11.6, 14.0); // 4-story Society Apartment
+      return rand(9.4, 11.4); // 3-story Walk-up
+    }
+    return variant === 1 ? rand(7.4, 9.2) : rand(6.6, 8.4); // industrial warehouses
   };
 
   // 1) Street-aligned lot stamper
@@ -795,30 +881,49 @@ export function generateWorldLayout(seedStr: string): WorldLayout {
     const nx = -tz;
     const nz = tx;
 
-    const arch: BuildingArchetype =
+    const baseArch: BuildingArchetype =
       e.district === 'market'
         ? 'shop'
         : e.district === 'civic'
-          ? 'midrise'
+          ? 'civic'
           : e.district === 'industrial'
             ? 'industrial'
-            : 'cottage';
+            : e.district === 'residential'
+              ? 'residential'
+              : 'alpine';
 
     const wRange: [number, number] =
-      arch === 'shop' ? [9.5, 13.5] : arch === 'midrise' ? [12, 17] : arch === 'industrial' ? [15, 22] : [9, 12.5];
+      baseArch === 'shop'
+        ? [9.5, 13.5]
+        : baseArch === 'civic'
+          ? [12, 16.5]
+          : baseArch === 'industrial'
+            ? [15, 21]
+            : baseArch === 'residential'
+              ? [11, 14.5]
+              : [9.2, 12.2];
     const dRange: [number, number] =
-      arch === 'shop' ? [8.5, 11.5] : arch === 'midrise' ? [10, 14] : arch === 'industrial' ? [11, 15] : [8.5, 11];
-    const hRange: [number, number] =
-      arch === 'shop' ? [7.5, 12.5] : arch === 'midrise' ? [12, 23] : arch === 'industrial' ? [8.5, 13.5] : [6, 9.5];
-    const gap = arch === 'shop' ? 2.5 : arch === 'cottage' ? 4.2 : 4.0;
-    const setback = arch === 'shop' ? 3.4 : arch === 'industrial' ? 6.0 : 4.6;
+      baseArch === 'shop'
+        ? [8.5, 11.5]
+        : baseArch === 'civic'
+          ? [10, 13.2]
+          : baseArch === 'industrial'
+            ? [11, 14.5]
+            : baseArch === 'residential'
+              ? [8.4, 10.6]
+              : [8.0, 10.4];
+    const gap = baseArch === 'shop' ? 2.5 : baseArch === 'residential' ? 4.4 : baseArch === 'alpine' ? 4.2 : 4.0;
+    const setback = baseArch === 'shop' ? 3.4 : baseArch === 'industrial' ? 6.0 : 4.6;
 
     for (const side of [-1, 1]) {
       let s = 26;
       while (s < len - 26) {
+        const arch: BuildingArchetype =
+          e.district === 'pine' ? (rng() < 0.52 ? 'woodsman' : 'alpine') : baseArch;
+        const variant = Math.floor(rng() * 3) as 0 | 1 | 2;
         const w = rand(wRange[0], wRange[1]);
         const d = rand(dRange[0], dRange[1]);
-        const h = rand(hRange[0], hRange[1]);
+        const h = heightForVariant(arch, variant);
         if (e.district === 'pine' && rng() > 0.45) {
           s += w + 24;
           continue;
@@ -846,6 +951,7 @@ export function generateWorldLayout(seedStr: string): WorldLayout {
             rotY,
             color: pick(palByArch[arch]),
             archetype: arch,
+            variant,
             hasWindow: rng() > 0.15,
             awningColor: arch === 'shop' && rng() > 0.18 ? pick(['#f59e0b', '#e11d48', '#14b8a6', '#0284c7']) : null,
           });
@@ -856,18 +962,24 @@ export function generateWorldLayout(seedStr: string): WorldLayout {
     }
   }
 
-  // 2) Inner pockets for fullness
+  // 2) Inner pockets for fullness (including empty interior Residential, Civic & South blocks!)
   const pocketConfigs: Array<{ x1: number; z1: number; x2: number; z2: number; n: number; arch: BuildingArchetype }> = [
     { x1: -410, z1: -165, x2: -90, z2: 115, n: 26, arch: 'shop' },
-    { x1: 145, z1: -175, x2: 430, z2: 135, n: 14, arch: 'midrise' },
-    { x1: -400, z1: -430, x2: 200, z2: -240, n: 14, arch: 'cottage' },
+    { x1: 145, z1: -175, x2: 430, z2: 135, n: 22, arch: 'civic' },
+    { x1: -400, z1: -430, x2: 200, z2: -240, n: 14, arch: 'alpine' },
+    { x1: 185, z1: 165, x2: 425, z2: 405, n: 16, arch: 'residential' },
+    { x1: 0, z1: 140, x2: 175, z2: 390, n: 14, arch: 'residential' },
+    { x1: -65, z1: 345, x2: 195, z2: 465, n: 10, arch: 'industrial' },
   ];
   for (const pc of pocketConfigs) {
     let placed = 0;
     for (let att = 0; att < pc.n * 6 && placed < pc.n; att++) {
-      const w = pc.arch === 'midrise' ? rand(12, 16) : rand(8.5, 12);
-      const d = pc.arch === 'midrise' ? rand(10, 14) : rand(8, 11);
-      const h = pc.arch === 'midrise' ? rand(12, 22) : pc.arch === 'shop' ? rand(7.5, 12) : rand(5.5, 8.5);
+      const arch: BuildingArchetype =
+        pc.arch === 'alpine' ? (rng() < 0.5 ? 'woodsman' : 'alpine') : pc.arch;
+      const variant = Math.floor(rng() * 3) as 0 | 1 | 2;
+      const w = pc.arch === 'civic' ? rand(12, 16) : rand(8.8, 12.2);
+      const d = pc.arch === 'civic' ? rand(10, 13.2) : rand(8.0, 10.6);
+      const h = heightForVariant(arch, variant);
       const x = rand(pc.x1, pc.x2);
       const z = rand(pc.z1, pc.z2);
       const rad = Math.max(w, d) * 0.52;
@@ -880,10 +992,11 @@ export function generateWorldLayout(seedStr: string): WorldLayout {
         h,
         d,
         rotY,
-        color: pick(palByArch[pc.arch]),
-        archetype: pc.arch,
+        color: pick(palByArch[arch]),
+        archetype: arch,
+        variant,
         hasWindow: rng() > 0.2,
-        awningColor: pc.arch === 'shop' && rng() > 0.25 ? pick(['#f59e0b', '#e11d48', '#14b8a6', '#0284c7']) : null,
+        awningColor: arch === 'shop' && rng() > 0.25 ? pick(['#f59e0b', '#e11d48', '#14b8a6', '#0284c7']) : null,
       });
       colliders.push({ x, z, hw: w / 2 + 0.4, hd: d / 2 + 0.4, rotY });
       placed++;
@@ -1014,6 +1127,19 @@ export function generateWorldLayout(seedStr: string): WorldLayout {
     birches.push({ x, z, s: rand(0.8, 1.2), rot: rng() * Math.PI * 2 });
   }
 
+  // Extra interior pine/birch mini-parks for circled interior snow blocks (zero extra draw calls!)
+  for (let i = 0; i < 260; i++) {
+    const x = rand(-90, 440);
+    const z = rand(-150, 455);
+    if (!isClear(x, z, 5.2) || nearAnyBuilding(x, z, 3.8)) continue;
+    if (trees.some((t) => Math.hypot(t.x - x, t.z - z) < 9.5)) continue;
+    if (rng() > 0.34) {
+      trees.push({ x, z, s: rand(0.75, 1.3), rot: rng() * Math.PI * 2, tint: pick(pineTints) });
+    } else {
+      birches.push({ x, z, s: rand(0.75, 1.18), rot: rng() * Math.PI * 2 });
+    }
+  }
+
   const hills: WorldLayout['hills'] = [];
   for (let i = 0; i < 42; i++) {
     const a = (i / 42) * Math.PI * 2 + rand(-0.08, 0.08);
@@ -1056,6 +1182,99 @@ export function generateWorldLayout(seedStr: string): WorldLayout {
     });
   }
 
+  // Verified strictly-off-road Chai/Tea Stalls near cozy intersections
+  const chaiTargets: Array<{ x: number; z: number; faceX: number; faceZ: number }> = [
+    { x: -245, z: -20, faceX: -250, faceZ: -48 }, // Old Market Chowk
+    { x: -165, z: -68, faceX: -115, faceZ: -45 }, // East Old Market
+    { x: -295, z: 38, faceX: -225, faceZ: 62 }, // South Old Market
+    { x: 265, z: 45, faceX: 215, faceZ: -30 }, // Civic Square
+  ];
+  const chaiCoords: Array<{ x: number; z: number; rotY: number }> = [];
+  for (const ct of chaiTargets) {
+    let placed = false;
+    for (let rad = 6; rad <= 46 && !placed; rad += 4) {
+      for (let aIdx = 0; aIdx < 16 && !placed; aIdx++) {
+        const ang = (aIdx / 16) * Math.PI * 2;
+        const cx = ct.x + Math.cos(ang) * rad;
+        const cz = ct.z + Math.sin(ang) * rad;
+        if (
+          Math.abs(cx) < WORLD_HALF - 30 &&
+          Math.abs(cz) < WORLD_HALF - 30 &&
+          !nearRiver(cx, cz, 4.5) &&
+          !nearAnyRoad(cx, cz, 4.2) &&
+          !nearLandmark(cx, cz, 4.0) &&
+          !nearAnyBuilding(cx, cz, 3.0) &&
+          !chaiCoords.some((o) => Math.hypot(o.x - cx, o.z - cz) < 28)
+        ) {
+          chaiCoords.push({ x: cx, z: cz, rotY: Math.atan2(ct.faceX - cx, ct.faceZ - cz) });
+          placed = true;
+        }
+      }
+    }
+  }
+
+  // Curbside traffic lights placed strictly along perpendicular road shoulders facing oncoming traffic
+  const trafficLightPositions: Array<{ x: number; z: number; rotY: number }> = [];
+  const signalSpecs: Array<{ a: NodeKey; b: NodeKey; atStart: boolean; side: 1 | -1 }> = [
+    { a: 'CB_W', b: 'MK_E', atStart: true, side: 1 },
+    { a: 'CB_E', b: 'IND_N', atStart: true, side: -1 },
+    { a: 'EB_E', b: 'CA_NW', atStart: true, side: 1 },
+    { a: 'S2_RD', b: 'CV_E', atStart: true, side: -1 },
+  ];
+  for (const spec of signalSpecs) {
+    const edge = ROAD_EDGES.find(
+      (e) => !e.isBridge && ((e.a === spec.a && e.b === spec.b) || (e.a === spec.b && e.b === spec.a))
+    );
+    if (!edge) continue;
+    const pStart = NODES[spec.a];
+    const pEnd = NODES[spec.b];
+    const dx = pEnd.x - pStart.x;
+    const dz = pEnd.z - pStart.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const tx = dx / len;
+    const tz = dz / len;
+    const nx = -tz;
+    const nz = tx;
+    for (const sDist of [20, 26, 32]) {
+      const lx = pStart.x + tx * sDist + nx * spec.side * (edge.w * 0.5 + 2.4);
+      const lz = pStart.z + tz * sDist + nz * spec.side * (edge.w * 0.5 + 2.4);
+      if (!nearRiver(lx, lz, 2.0) && !nearAnyRoad(lx, lz, 1.35, edge)) {
+        // Faces oncoming drivers traveling from pEnd -> pStart
+        trafficLightPositions.push({ x: lx, z: lz, rotY: Math.atan2(tx, tz) });
+        break;
+      }
+    }
+  }
+
+  // Low-profile single-lane road spike strips aligned strictly perpendicular to road lanes
+  const spikeSpecs: Array<{ a: NodeKey; b: NodeKey; t: number; laneSide: 1 | -1 }> = [
+    { a: 'IND_E', b: 'IND_N', t: 0.52, laneSide: 1 },
+    { a: 'PR_N', b: 'S1_RD', t: 0.48, laneSide: -1 },
+    { a: 'S2_RD', b: 'CV_E', t: 0.55, laneSide: 1 },
+    { a: 'IND_W', b: 'IND_SW', t: 0.5, laneSide: -1 },
+  ];
+  const spikeHazards: Array<{ x: number; z: number; rot: number; r: number }> = [];
+  for (const sp of spikeSpecs) {
+    const edge = ROAD_EDGES.find(
+      (e) => !e.isBridge && ((e.a === sp.a && e.b === sp.b) || (e.a === sp.b && e.b === sp.a))
+    );
+    if (!edge) continue;
+    const pA = NODES[sp.a];
+    const pB = NODES[sp.b];
+    const dx = pB.x - pA.x;
+    const dz = pB.z - pA.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const nx = -dz / len;
+    const nz = dx / len;
+    const lat = sp.laneSide * (edge.w * 0.22);
+    spikeHazards.push({
+      x: pA.x + dx * sp.t + nx * lat,
+      z: pA.z + dz * sp.t + nz * lat,
+      rot: Math.atan2(dx, dz),
+      r: 2.2,
+    });
+  }
+
   return {
     seed: seedStr,
     colliders,
@@ -1068,11 +1287,7 @@ export function generateWorldLayout(seedStr: string): WorldLayout {
     hills,
     drifts,
     lamps,
-    chaiCoords: [
-      { x: -245, z: -20 },
-      { x: -165, z: -68 },
-      { x: -295, z: 38 },
-    ],
+    chaiCoords,
     icePatches: [
       { x: -55, z: -345, r: 15 },
       { x: 145, z: -315, r: 14 },
@@ -1080,25 +1295,15 @@ export function generateWorldLayout(seedStr: string): WorldLayout {
       { x: 260, z: -130, r: 12 },
       { x: -305, z: 365, r: 13 },
     ],
-    spikeHazards: [
-      { x: -135, z: 235, r: 3.6 },
-      { x: -25, z: -425, r: 3.6 },
-      { x: 280, z: -105, r: 3.6 },
-      { x: -335, z: 315, r: 3.6 },
-    ],
+    spikeHazards,
     speedBreakers: [
       { x: 285, z: 185, rot: 0.4, r: 4.8 },
       { x: 345, z: 385, rot: 1.5, r: 4.8 },
       { x: 425, z: 295, rot: 0.0, r: 4.8 },
     ],
-    trafficLightPositions: [
-      { x: NODES.CB_W.x - 10, z: NODES.CB_W.z - 8 },
-      { x: NODES.CB_E.x + 10, z: NODES.CB_E.z + 8 },
-      { x: NODES.EB_E.x + 10, z: NODES.EB_E.z + 6 },
-      { x: NODES.S2_RD.x - 11, z: NODES.S2_RD.z - 11 },
-    ],
+    trafficLightPositions,
     aiCarPairs: [
-      { a: NODES.H0, b: NODES.IND_N, color: '#60a5fa', offset: 0.0 },
+      { a: NODES.H0_GATE, b: NODES.IND_E, color: '#60a5fa', offset: 0.0 },
       { a: NODES.CB_E, b: NODES.CV_W, color: '#34d399', offset: 0.25 },
       { a: NODES.R2, b: NODES.R3, color: '#a78bfa', offset: 0.45 },
       { a: NODES.RS_W, b: NODES.RS_S, color: '#f472b6', offset: 0.65 },

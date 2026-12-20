@@ -3,11 +3,19 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { sfx } from '../audio/sfx';
 import { MAX_FOOT_CARGO, MAX_VAN_CARGO, useGameStore } from '../store/gameStore';
+import { DeliveryVan, type DeliveryVanHandle } from './assets/DeliveryVan';
 import { AssetModel } from './assets/ModelLoader';
-import { liveSim } from './liveSim';
+import { VolunteerCourier, type VolunteerCourierHandle } from './assets/VolunteerCourier';
+import {
+  getH0DockPadCategoryAt,
+  isInMaintenanceBay,
+  isNearVanCabEntry,
+  isNearVanFlatTire,
+  isNearVanRear,
+  liveSim,
+} from './liveSim';
 import { findRoadPath } from './navigation';
 import {
-  CATEGORY_COLORS,
   districtNameAt,
   getDriveHeight,
   NODES,
@@ -48,12 +56,10 @@ function collidesWithLayout(x: number, z: number, layout: WorldLayout): boolean 
 
 export function VehicleController({ layout }: { layout: WorldLayout }) {
   const vanRef = useRef<THREE.Group>(null);
-  const vanBodyRef = useRef<THREE.Group>(null);
+  const vanHandleRef = useRef<DeliveryVanHandle>(null);
+  const courierRef = useRef<VolunteerCourierHandle>(null);
   const walkerRef = useRef<THREE.Group>(null);
-  const compassRef = useRef<THREE.Mesh>(null);
   const beamMatRef = useRef<THREE.MeshBasicMaterial>(null);
-  const tlMatRef = useRef<THREE.MeshBasicMaterial>(null);
-  const flatWheelRef = useRef<THREE.Mesh>(null);
   const flatRingRef = useRef<THREE.Mesh>(null);
   const hornWaveRef = useRef<THREE.Mesh>(null);
   const hornWaveMatRef = useRef<THREE.MeshBasicMaterial>(null);
@@ -69,6 +75,12 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
   const footCargo = useGameStore((s) => s.footCargo);
   const mode = useGameStore((s) => s.mode);
   const flatTire = useGameStore((s) => s.flatTire);
+  const autoDriveRouteRef = useRef<{
+    targetId: string;
+    points: Array<{ x: number; z: number }>;
+    idx: number;
+    active: boolean;
+  }>({ targetId: '', points: [], idx: 0, active: false });
 
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
@@ -79,8 +91,14 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
       if (!e.repeat && document.activeElement?.tagName !== 'INPUT') {
         const st = useGameStore.getState();
         if (!st.freeCam) {
-          if (e.code === 'Space' || e.code === 'KeyH') st.triggerHorn();
-          if (e.code === 'KeyE' && st.role !== 3) {
+          if (e.code === 'Space' && st.role === 2 && st.mode === 'onFoot') {
+            if (liveSim.walkerJumpY <= 0.01) {
+              liveSim.walkerJumpVy = 11.2;
+            }
+          } else if (e.code === 'Space' || e.code === 'KeyH') {
+            st.triggerHorn();
+          }
+          if (e.code === 'KeyE' && !e.shiftKey && st.role !== 3) {
             void st.handleInteractPress();
           }
         }
@@ -118,21 +136,14 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
       hornWaveRef.current.scale.setScalar(1);
     }
 
+    const hornFlashing = performance.now() < liveSim.hornFlashEnd;
     if (beamMatRef.current) {
-      beamMatRef.current.opacity = performance.now() < liveSim.hornFlashEnd ? 0.42 : 0.13;
+      beamMatRef.current.opacity = hornFlashing ? 0.42 : 0.13;
     }
 
-    // Flat tire wheel visual tilt & blinking orange ring
-    if (flatWheelRef.current && flatRingRef.current) {
-      if (store.flatTire) {
-        flatWheelRef.current.rotation.x = 0.35;
-        flatWheelRef.current.position.y = 0.28;
-        flatRingRef.current.visible = Math.sin(elapsed * 10) > 0;
-      } else {
-        flatWheelRef.current.rotation.x = 0;
-        flatWheelRef.current.position.y = 0.48;
-        flatRingRef.current.visible = false;
-      }
+    // Flat tire blinking orange ring under Front-Right wheel ([1.20, 0.26, -1.78])
+    if (flatRingRef.current) {
+      flatRingRef.current.visible = store.flatTire && Math.sin(elapsed * 10) > 0;
     }
 
     let promptText = '';
@@ -144,30 +155,83 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
       const right = keysPressed['KeyD'] || keysPressed['ArrowRight'];
 
       if (store.mode === 'driving') {
+        const route = autoDriveRouteRef.current;
         if (store.autoDrive && store.vanCargo.length > 0) {
           const carried = store.vanCargo[store.vanCargo.length - 1];
           const targetSh = store.shelters.find((s) => s.id === carried.targetShelterId);
-          const gx = targetSh ? targetSh.x : NODES.S1.x;
-          const gz = targetSh ? targetSh.z + 9.5 : NODES.S1.z + 9.5;
-          const { points } = findRoadPath(liveSim.vanX, liveSim.vanZ, gx, gz);
-          const wp = points.length > 1 ? points[1] : { x: gx, z: gz };
-          const dx = wp.x - liveSim.vanX;
-          const dz = wp.z - liveSim.vanZ;
-          const dist = Math.hypot(dx, dz);
+          const shX = targetSh ? targetSh.x : NODES.S1.x;
+          const shZ = targetSh ? targetSh.z : NODES.S1.z;
+          // Exact center of the outdoor "DELIVERY ONLY" parking apron (south of the lodge walls!)
+          const gx = shX;
+          const gz = shZ + 10.5;
           const goalDist = Math.hypot(gx - liveSim.vanX, gz - liveSim.vanZ);
 
-          if (goalDist < 8.0) {
+          // Recompute route ONLY once when enabling Auto-Drive or when target shelter changes
+          if (!route.active || route.targetId !== carried.targetShelterId || route.points.length === 0) {
+            const roadTarget =
+              carried.targetShelterId === 'S1'
+                ? NODES.PR_S
+                : carried.targetShelterId === 'S3'
+                  ? NODES.S3_S
+                  : { x: NODES.S2_RD.x, z: NODES.S2_RD.z };
+            const { points } = findRoadPath(liveSim.vanX, liveSim.vanZ, roadTarget.x, roadTarget.z);
+            // Append clean open south-gate driveway approach so van NEVER cuts through the lodge roof/walls!
+            const finalPoints = [...points];
+            finalPoints.push({ x: shX, z: shZ + 25.0 });
+            finalPoints.push({ x: gx, z: gz });
+            route.targetId = carried.targetShelterId;
+            route.points = finalPoints;
+            route.idx = finalPoints.length > 1 ? 1 : 0;
+            route.active = true;
+            liveSim.autoDriveWaypointIdx = route.idx;
+          }
+
+          // Advance strictly forward past waypoints within 8.5 u (tighter 4.5 u on final parking stall!)
+          while (route.idx < route.points.length - 1) {
+            const p = route.points[route.idx];
+            if (Math.hypot(p.x - liveSim.vanX, p.z - liveSim.vanZ) < 8.5) {
+              route.idx++;
+              liveSim.autoDriveWaypointIdx = route.idx;
+            } else {
+              break;
+            }
+          }
+
+          if (goalDist < 4.5) {
+            route.active = false;
+            route.points = [];
+            route.idx = 0;
             liveSim.autoDriveWaypointIdx = 0;
             liveSim.vanSpeed = 0;
+            liveSim.vanSteer = 0;
             void store.deliverAtShelter(carried.targetShelterId, 'van');
-          } else if (dist > 0.5) {
+          } else {
+            const wp = route.points[route.idx] ?? { x: gx, z: gz };
+            const dx = wp.x - liveSim.vanX;
+            const dz = wp.z - liveSim.vanZ;
             const desiredAngle = Math.atan2(-dx, -dz);
-            liveSim.vanAngle = desiredAngle;
-            liveSim.vanSpeed = store.flatTire ? 14 : 29;
-            liveSim.vanX += (dx / dist) * liveSim.vanSpeed * dt;
-            liveSim.vanZ += (dz / dist) * liveSim.vanSpeed * dt;
+
+            // Shortest-arc smooth steering (prevents snapping & spinning in place!)
+            let angleDiff = (desiredAngle - liveSim.vanAngle) % (Math.PI * 2);
+            if (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+            if (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+
+            const maxTurn = (store.flatTire ? 2.6 : 4.0) * dt;
+            if (Math.abs(angleDiff) <= maxTurn) liveSim.vanAngle = desiredAngle;
+            else liveSim.vanAngle += Math.sign(angleDiff) * maxTurn;
+
+            liveSim.vanSteer = THREE.MathUtils.clamp(angleDiff * 1.4, -1, 1);
+
+            const baseSpd = store.flatTire ? 14 : 28;
+            const turnSlowdown = THREE.MathUtils.clamp(1 - Math.abs(angleDiff) * 0.45, 0.35, 1.0);
+            const targetSpd = baseSpd * turnSlowdown;
+            liveSim.vanSpeed = THREE.MathUtils.lerp(liveSim.vanSpeed, targetSpd, Math.min(1, dt * 6));
+
+            liveSim.vanX -= Math.sin(liveSim.vanAngle) * liveSim.vanSpeed * dt;
+            liveSim.vanZ -= Math.cos(liveSim.vanAngle) * liveSim.vanSpeed * dt;
           }
         } else if (store.role === 2) {
+          route.active = false;
           let onIce = false;
           for (let i = 0; i < layout.icePatches.length; i++) {
             const p = layout.icePatches[i];
@@ -186,7 +250,9 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
           else liveSim.vanSpeed *= Math.pow(drag, dt * 60);
 
           liveSim.vanSpeed = THREE.MathUtils.clamp(liveSim.vanSpeed, -14, maxSpd);
-          tlMatRef.current?.color.setHex(down || liveSim.vanSpeed < 0 ? 0xff1e42 : 0x7f1d1d);
+          if (vanHandleRef.current?.brakeMat) {
+            vanHandleRef.current.brakeMat.emissiveIntensity = down || liveSim.vanSpeed < -0.2 ? 3.4 : 1.15;
+          }
 
           let steer = (left ? 1 : 0) - (right ? 1 : 0);
           if (store.flatTire && Math.abs(liveSim.vanSpeed) > 1.5) steer -= 0.18;
@@ -258,15 +324,21 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
           }
         }
 
-        if (Math.hypot(liveSim.vanX - NODES.H0.x, liveSim.vanZ - NODES.H0.z) < 14) {
-          promptText = '[E] Exit to load bundles at H0';
+        if (Math.hypot(liveSim.vanX - NODES.H0.x, liveSim.vanZ - NODES.H0.z) < 32) {
+          promptText = '[E] Exit — stand behind van to claim supply';
         } else if (store.flatTire) {
-          promptText = '[E] Exit to repair flat tire';
+          promptText = '[E] Exit — HOLD [Shift + E] at FR wheel to repair';
         }
       } else {
-        // ON FOOT WALKING — Camera-relative movement, wall sliding, smooth turning & acceleration!
-        const inFwd = (up ? 1 : 0) - (down ? 1 : 0);
-        const inRight = (right ? 1 : 0) - (left ? 1 : 0);
+        // ON FOOT WALKING — Freeze motion while repairing with [Shift + E] so player never sprints away!
+        const nearFlat = store.flatTire && isNearVanFlatTire(liveSim.walkerX, liveSim.walkerZ);
+        const inMaintBay = isInMaintenanceBay(liveSim.walkerX, liveSim.walkerZ) || isInMaintenanceBay(liveSim.vanX, liveSim.vanZ);
+        const repairDuration = inMaintBay ? 1.5 : 3.0;
+        const shiftHeld = Boolean(keysPressed['ShiftLeft'] || keysPressed['ShiftRight']);
+        const repairHeld = nearFlat && shiftHeld && Boolean(keysPressed['KeyE']);
+
+        const inFwd = repairHeld ? 0 : (up ? 1 : 0) - (down ? 1 : 0);
+        const inRight = repairHeld ? 0 : (right ? 1 : 0) - (left ? 1 : 0);
 
         let moveX = 0;
         let moveZ = 0;
@@ -288,17 +360,32 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
           moveZ /= ml;
         }
 
-        const sprint = keysPressed['ShiftLeft'] || keysPressed['ShiftRight'] ? 1.48 : 1.0;
-        const maxWalkSpeed = 12.5 * sprint;
+        const sprint = keysPressed['ShiftLeft'] || keysPressed['ShiftRight'] ? 1.75 : 1.0;
+        const maxWalkSpeed = 5.6 * sprint; // 5.6 u/s walk, 9.8 u/s sprint (matches exact physical leg sweep!)
         const targetVx = moveX * maxWalkSpeed;
         const targetVz = moveZ * maxWalkSpeed;
-        const accelRate = moveX !== 0 || moveZ !== 0 ? 14 : 18;
+        const accelRate = moveX !== 0 || moveZ !== 0 ? 11 : 14;
         const blend = Math.min(1, dt * accelRate);
 
         liveSim.walkerVx = THREE.MathUtils.lerp(liveSim.walkerVx, targetVx, blend);
         liveSim.walkerVz = THREE.MathUtils.lerp(liveSim.walkerVz, targetVz, blend);
 
         const speedNow = Math.hypot(liveSim.walkerVx, liveSim.walkerVz);
+        if (liveSim.walkerJumpY > 0 || liveSim.walkerJumpVy > 0) {
+          // Asymmetric weighty gravity: snappy rise, heavier solid fall (zero moon-gravity float!)
+          const grav = liveSim.walkerJumpVy > 0 ? 38 : 54;
+          liveSim.walkerJumpVy -= grav * dt;
+          liveSim.walkerJumpY += liveSim.walkerJumpVy * dt;
+          if (liveSim.walkerJumpY <= 0) {
+            liveSim.walkerJumpY = 0;
+            liveSim.walkerJumpVy = 0;
+            liveSim.walkerLandSquash = 1.0;
+          }
+        }
+        if (liveSim.walkerLandSquash > 0) {
+          liveSim.walkerLandSquash = Math.max(0, liveSim.walkerLandSquash - dt * 5.8);
+        }
+        const airborne = liveSim.walkerJumpY > 0.02;
         if (speedNow > 0.08) {
           const nx = THREE.MathUtils.clamp(liveSim.walkerX + liveSim.walkerVx * dt, -WORLD_HALF + 6, WORLD_HALF - 6);
           const nz = THREE.MathUtils.clamp(liveSim.walkerZ + liveSim.walkerVz * dt, -WORLD_HALF + 6, WORLD_HALF - 6);
@@ -320,11 +407,9 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
           liveSim.walkerAngle = shortestAngleLerp(liveSim.walkerAngle, desiredYaw, Math.min(1, dt * 13));
 
           if (walkerRef.current) {
-            const stride = Math.min(1, speedNow / 12.5);
-            const freq = sprint > 1 ? 18 : 13;
-            walkerRef.current.position.y = Math.abs(Math.sin(elapsed * freq)) * 0.16 * stride;
-            walkerRef.current.rotation.z = Math.sin(elapsed * freq) * 0.07 * stride;
-            walkerRef.current.rotation.x = -0.09 * stride;
+            walkerRef.current.position.y = 0;
+            walkerRef.current.rotation.z = THREE.MathUtils.lerp(walkerRef.current.rotation.z, 0, Math.min(1, dt * 12));
+            walkerRef.current.rotation.x = THREE.MathUtils.lerp(walkerRef.current.rotation.x, 0, Math.min(1, dt * 12));
           }
         } else if (walkerRef.current) {
           liveSim.walkerVx = 0;
@@ -334,46 +419,216 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
           walkerRef.current.rotation.x = THREE.MathUtils.lerp(walkerRef.current.rotation.x, 0, Math.min(1, dt * 12));
         }
 
-        const rearX = liveSim.vanX + Math.sin(liveSim.vanAngle) * 2.8;
-        const rearZ = liveSim.vanZ + Math.cos(liveSim.vanAngle) * 2.8;
-        const nearFlat =
-          store.flatTire && Math.hypot(liveSim.walkerX - (liveSim.vanX + 1.5), liveSim.walkerZ - liveSim.vanZ) < 5.0;
+        // True zero-slip inverted-pendulum bipedal gait (exact leg sweep match, zero Shift snap, zero allocations!)
+        const rig = courierRef.current;
+        if (rig) {
+          const carrying = store.footCargo.length > 0;
+          const sprinting = sprint > 1.1 && speedNow > 6.2 && !repairHeld;
+          const hipMax = sprinting ? 0.78 : 0.62;
+          // Exact world foot sweep per half-cycle (L_world = 0.86 * 1.32 = 1.135 u)
+          const strideUnits = 2 * 1.135 * Math.sin(hipMax); // ~1.32 u walk / ~1.60 u sprint
+          if (speedNow > 0.18 && !repairHeld && !airborne) {
+            liveSim.gaitPhase += (speedNow / strideUnits) * Math.PI * dt;
+          }
+
+          // Smoothly blend ONLY the weight (never lerp oscillating angles -> zero amplitude loss / zero lag!)
+          const targetWeight = repairHeld || airborne ? 0 : THREE.MathUtils.clamp(speedNow / 3.8, 0, 1);
+          liveSim.gaitWeight = THREE.MathUtils.lerp(
+            liveSim.gaitWeight,
+            targetWeight,
+            Math.min(1, dt * (targetWeight > liveSim.gaitWeight ? 14 : 11))
+          );
+          const w = liveSim.gaitWeight;
+
+          const p = liveSim.gaitPhase;
+          // Constant-velocity stance blend (triangle-softened sine keeps planted boot glued to ground!)
+          const tri = (Math.asin(Math.sin(p)) * 2) / Math.PI;
+          const step = Math.sin(p) * 0.45 + tri * 0.55;
+          const stepAbs = Math.abs(step);
+          const br = Math.sin(elapsed * 2.1);
+
+          if (rig.radioLedMat) {
+            rig.radioLedMat.color.setHex(Math.sin(elapsed * 5.0) > 0.65 ? 0x4ade80 : 0x166534);
+          }
+
+          if (rig.heldGroup) {
+            rig.heldGroup.position.y = 0.16 + (0.5 - Math.abs(Math.cos(p))) * (0.022 * w);
+            rig.heldGroup.rotation.z = step * (0.032 * w);
+          }
+
+          const kPose = Math.min(1, dt * 12);
+          if (airborne) {
+            const rising = liveSim.walkerJumpVy > 0;
+            if (rig.pelvis) {
+              rig.pelvis.position.y = THREE.MathUtils.lerp(rig.pelvis.position.y, 0.88, kPose);
+              rig.pelvis.rotation.y = THREE.MathUtils.lerp(rig.pelvis.rotation.y, 0, kPose);
+            }
+            if (rig.spine) {
+              rig.spine.rotation.x = THREE.MathUtils.lerp(rig.spine.rotation.x, rising ? -0.08 : 0.12, kPose);
+              rig.spine.rotation.z = THREE.MathUtils.lerp(rig.spine.rotation.z, 0, kPose);
+              rig.spine.rotation.y = THREE.MathUtils.lerp(rig.spine.rotation.y, 0, kPose);
+            }
+            if (rig.head) {
+              rig.head.rotation.x = THREE.MathUtils.lerp(rig.head.rotation.x, rising ? -0.1 : 0.08, kPose);
+            }
+            // Tuck knees up gently during jump
+            if (rig.leftHip) rig.leftHip.rotation.x = THREE.MathUtils.lerp(rig.leftHip.rotation.x, rising ? -0.52 : -0.28, kPose);
+            if (rig.leftKnee) rig.leftKnee.rotation.x = THREE.MathUtils.lerp(rig.leftKnee.rotation.x, rising ? 0.72 : 0.42, kPose);
+            if (rig.rightHip) rig.rightHip.rotation.x = THREE.MathUtils.lerp(rig.rightHip.rotation.x, rising ? -0.34 : -0.45, kPose);
+            if (rig.rightKnee) rig.rightKnee.rotation.x = THREE.MathUtils.lerp(rig.rightKnee.rotation.x, rising ? 0.54 : 0.62, kPose);
+            if (!carrying) {
+              if (rig.leftShoulder) { rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, rising ? -0.42 : 0.18, kPose); rig.leftShoulder.rotation.z = THREE.MathUtils.lerp(rig.leftShoulder.rotation.z, rising ? 0.34 : 0.28, kPose); }
+              if (rig.rightShoulder) { rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, rising ? -0.42 : 0.18, kPose); rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(rig.rightShoulder.rotation.z, rising ? -0.34 : -0.28, kPose); }
+              if (rig.leftElbow) rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -0.55, kPose);
+              if (rig.rightElbow) rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -0.55, kPose);
+            }
+          } else if (repairHeld) {
+            if (rig.pelvis) {
+              rig.pelvis.position.y = THREE.MathUtils.lerp(rig.pelvis.position.y, 0.66, kPose);
+              rig.pelvis.rotation.y = THREE.MathUtils.lerp(rig.pelvis.rotation.y, 0, kPose);
+            }
+            if (rig.spine) {
+              rig.spine.rotation.x = THREE.MathUtils.lerp(rig.spine.rotation.x, 0.48, kPose);
+              rig.spine.rotation.z = THREE.MathUtils.lerp(rig.spine.rotation.z, 0, kPose);
+              rig.spine.rotation.y = THREE.MathUtils.lerp(rig.spine.rotation.y, 0, kPose);
+            }
+            if (rig.head) {
+              rig.head.rotation.x = THREE.MathUtils.lerp(rig.head.rotation.x, 0.1, kPose);
+              rig.head.rotation.y = THREE.MathUtils.lerp(rig.head.rotation.y, 0, kPose);
+            }
+            if (rig.leftHip) rig.leftHip.rotation.x = THREE.MathUtils.lerp(rig.leftHip.rotation.x, -0.55, kPose);
+            if (rig.leftKnee) rig.leftKnee.rotation.x = THREE.MathUtils.lerp(rig.leftKnee.rotation.x, 0.95, kPose);
+            if (rig.rightHip) rig.rightHip.rotation.x = THREE.MathUtils.lerp(rig.rightHip.rotation.x, -0.55, kPose);
+            if (rig.rightKnee) rig.rightKnee.rotation.x = THREE.MathUtils.lerp(rig.rightKnee.rotation.x, 0.95, kPose);
+            const wrenchBob = Math.sin(elapsed * 14) * 0.25;
+            if (rig.leftShoulder) { rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rig.leftShoulder.rotation.x, -0.8 + wrenchBob, kPose); rig.leftShoulder.rotation.z = THREE.MathUtils.lerp(rig.leftShoulder.rotation.z, 0.16, kPose); }
+            if (rig.leftElbow) rig.leftElbow.rotation.x = THREE.MathUtils.lerp(rig.leftElbow.rotation.x, -0.6, kPose);
+            if (rig.rightShoulder) { rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rig.rightShoulder.rotation.x, -0.8 - wrenchBob, kPose); rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(rig.rightShoulder.rotation.z, -0.16, kPose); }
+            if (rig.rightElbow) rig.rightElbow.rotation.x = THREE.MathUtils.lerp(rig.rightElbow.rotation.x, -0.6, kPose);
+          } else {
+            // Inverted-pendulum pelvis drop + landing knee-compression squash for solid weight!
+            const squash = Math.sin(liveSim.walkerLandSquash * Math.PI) * 0.14;
+            const spreadDrop = (1 - Math.cos(stepAbs * hipMax)) * 0.56 * w;
+            const sprintDrop = sprinting ? 0.03 * w : 0;
+            const idlePelvisY = 0.88 + br * 0.008;
+            if (rig.pelvis) {
+              rig.pelvis.position.y = idlePelvisY - spreadDrop - sprintDrop - squash;
+              rig.pelvis.rotation.y = step * (sprinting ? 0.12 : 0.08) * w;
+            }
+            if (rig.spine) {
+              const targetLean = sprinting ? 0.22 : carrying ? 0.1 : 0.05;
+              rig.spine.rotation.x = THREE.MathUtils.lerp(0.03 + br * 0.015, targetLean, w);
+              rig.spine.rotation.z = step * 0.035 * w;
+              rig.spine.rotation.y = THREE.MathUtils.lerp(Math.sin(elapsed * 0.9) * 0.035, -step * 0.1, w);
+            }
+            if (rig.head) {
+              rig.head.rotation.x = THREE.MathUtils.lerp(-0.02 + br * 0.02, sprinting ? -0.15 : -0.04, w);
+              rig.head.rotation.y = THREE.MathUtils.lerp(Math.sin(elapsed * 0.7) * 0.1, step * 0.05, w);
+            }
+
+            // Direct phase-driven legs (swing leg bends cleanly forward; stance leg stays straight planted!)
+            const lSwing = Math.max(0, Math.cos(p));
+            const rSwing = Math.max(0, -Math.cos(p));
+            const kneeLift = sprinting ? 0.96 : 0.72;
+            const armAmp = sprinting ? 0.76 : 0.56;
+
+            const kneeBendLand = Math.sin(liveSim.walkerLandSquash * Math.PI) * 0.35;
+            if (rig.leftHip) rig.leftHip.rotation.x = -step * hipMax * w - kneeBendLand * 0.55;
+            if (rig.rightHip) rig.rightHip.rotation.x = step * hipMax * w - kneeBendLand * 0.55;
+            if (rig.leftKnee) rig.leftKnee.rotation.x = THREE.MathUtils.lerp(0.02, lSwing * kneeLift + 0.04, w) + kneeBendLand;
+            if (rig.rightKnee) rig.rightKnee.rotation.x = THREE.MathUtils.lerp(0.02, rSwing * kneeLift + 0.04, w) + kneeBendLand;
+
+            if (carrying) {
+              const carryBob = Math.cos(p) * 0.045 * w;
+              if (rig.leftShoulder) { rig.leftShoulder.rotation.x = -0.8 + carryBob; rig.leftShoulder.rotation.z = -0.14; }
+              if (rig.leftElbow) rig.leftElbow.rotation.x = -0.92;
+              if (rig.rightShoulder) { rig.rightShoulder.rotation.x = -0.8 - carryBob; rig.rightShoulder.rotation.z = 0.14; }
+              if (rig.rightElbow) rig.rightElbow.rotation.x = -0.92;
+            } else {
+              if (rig.leftShoulder) {
+                rig.leftShoulder.rotation.x = THREE.MathUtils.lerp(0.04, step * armAmp, w);
+                rig.leftShoulder.rotation.z = THREE.MathUtils.lerp(0.16 + br * 0.02, 0.12, w);
+              }
+              if (rig.rightShoulder) {
+                rig.rightShoulder.rotation.x = THREE.MathUtils.lerp(0.04, -step * armAmp, w);
+                rig.rightShoulder.rotation.z = THREE.MathUtils.lerp(-0.16 - br * 0.02, -0.12, w);
+              }
+              if (rig.leftElbow) {
+                rig.leftElbow.rotation.x = THREE.MathUtils.lerp(-0.22, sprinting ? -0.94 : -0.28 - Math.max(0, -step * 0.34), w);
+              }
+              if (rig.rightElbow) {
+                rig.rightElbow.rotation.x = THREE.MathUtils.lerp(-0.22, sprinting ? -0.94 : -0.28 - Math.max(0, step * 0.34), w);
+              }
+            }
+          }
+        }
+
+        const nearRear = isNearVanRear(liveSim.walkerX, liveSim.walkerZ);
+        const nearCab = isNearVanCabEntry(liveSim.walkerX, liveSim.walkerZ);
+        const dockCat = getH0DockPadCategoryAt(liveSim.walkerX, liveSim.walkerZ);
+        const distVanHub = Math.hypot(liveSim.vanX - NODES.H0.x, liveSim.vanZ - NODES.H0.z);
+        const distWalkHub = Math.hypot(liveSim.walkerX - NODES.H0.x, liveSim.walkerZ - NODES.H0.z);
+        const nearH0 = distVanHub < 34 || distWalkHub < 28;
 
         if (nearFlat) {
-          promptText = 'HOLD [E] Repair Flat Tire';
-          if (keysPressed['KeyE']) {
+          if (repairHeld) {
+            liveSim.walkerVx = 0;
+            liveSim.walkerVz = 0;
             liveSim.repairProgress += dt;
-            if (elapsed - lastRatchetRef.current > 0.32) {
+            if (elapsed - lastRatchetRef.current > 0.28) {
               sfx.ratchet();
               lastRatchetRef.current = elapsed;
             }
-            if (liveSim.repairProgress >= 3) {
+            if (liveSim.repairProgress >= repairDuration) {
               store.completeTireRepair();
             }
+            promptText = inMaintBay
+              ? `Pit-stop repair… ${Math.round(Math.min(1, liveSim.repairProgress / repairDuration) * 100)}%`
+              : `Repairing flat tire… ${Math.round(Math.min(1, liveSim.repairProgress / repairDuration) * 100)}%`;
           } else {
             liveSim.repairProgress = Math.max(0, liveSim.repairProgress - dt * 0.8);
+            const label = inMaintBay
+              ? 'HOLD [Shift + E] Quick Repair at Maintenance Bay (1.5s)'
+              : 'HOLD [Shift + E] Repair Flat Tire';
+            promptText = nearCab ? `${label} · [E] Enter Van` : label;
           }
         } else {
           liveSim.repairProgress = 0;
           if (liveSim.droppedBundles.some((db) => Math.hypot(liveSim.walkerX - db.x, liveSim.walkerZ - db.z) < 5.0)) {
             promptText = '[E] Recover dropped bundle';
-          } else if (
-            store.bundles.some((b) => b.status === 'ready') &&
-            Math.hypot(liveSim.walkerX - NODES.H0.x, liveSim.walkerZ - NODES.H0.z) < 14
-          ) {
-            promptText = '[E] Claim & pick up bundle (DynamoDB)';
+          } else if (dockCat) {
+            const hasMatch = store.bundles.some((b) => b.status === 'ready' && b.category === dockCat);
+            const hasAny = store.bundles.some((b) => b.status === 'ready');
+            if (store.footCargo.length >= MAX_FOOT_CARGO) {
+              promptText = `Arms full (${MAX_FOOT_CARGO}/${MAX_FOOT_CARGO}) — load into van rear`;
+            } else if (hasMatch || hasAny) {
+              promptText = `[E] Pick up ${dockCat} from H0 Dock (DynamoDB)`;
+            } else {
+              promptText = 'No ready bundles on dock — press [1] to pack';
+            }
+          } else if (nearRear) {
+            if (store.footCargo.length > 0 && store.vanCargo.length < MAX_VAN_CARGO) {
+              promptText = '[E] Load bundle into Van';
+            } else if (nearH0) {
+              if (store.vanCargo.length >= MAX_VAN_CARGO) {
+                promptText = `Van full (${MAX_VAN_CARGO}/${MAX_VAN_CARGO}) — drive to shelter`;
+              } else if (store.bundles.some((b) => b.status === 'ready')) {
+                promptText = '[E] Claim supply into Van (DynamoDB)';
+              } else {
+                promptText = 'No ready bundles — press [1] to pack';
+              }
+            } else if (store.footCargo.length === 0 && store.vanCargo.length > 0) {
+              promptText = '[E] Take bundle from Van';
+            }
           } else if (
             store.footCargo.length > 0 &&
             store.shelters.some((s) => Math.hypot(liveSim.walkerX - s.x, liveSim.walkerZ - (s.z + 9.5)) < 12)
           ) {
             promptText = '[E] Deliver bundle to Shelter';
-          } else if (
-            Math.hypot(liveSim.walkerX - rearX, liveSim.walkerZ - rearZ) < 4.2 &&
-            (store.footCargo.length > 0 || store.vanCargo.length > 0)
-          ) {
-            promptText = store.footCargo.length > 0 ? '[E] Load bundle into Van' : '[E] Take bundle from Van';
-          } else if (Math.hypot(liveSim.walkerX - liveSim.vanX, liveSim.walkerZ - liveSim.vanZ) < 6.0) {
+          } else if (nearCab) {
             promptText = '[E] Enter Van';
+          } else if (distWalkHub < 20 && store.bundles.some((b) => b.status === 'ready')) {
+            promptText = 'Walk behind van cargo doors to claim supply';
           }
         }
       }
@@ -404,42 +659,84 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
       vanRef.current.rotation.x = THREE.MathUtils.lerp(vanRef.current.rotation.x, targetPitch, Math.min(1, dt * 9));
       vanRef.current.rotation.z = THREE.MathUtils.lerp(vanRef.current.rotation.z, targetRoll, Math.min(1, dt * 9));
     }
-    if (vanBodyRef.current) {
-      vanBodyRef.current.rotation.z = THREE.MathUtils.lerp(
-        vanBodyRef.current.rotation.z,
-        liveSim.vanSteer * 0.08 * (liveSim.vanSpeed / 26),
-        dt * 8
-      );
+
+    // Animate detailed Unit 04 van internals (zero allocations!)
+    const vh = vanHandleRef.current;
+    if (vh) {
+      // Wheel spin & front-wheel steering
+      const spinDelta = (liveSim.vanSpeed / (0.46 * 1.15)) * dt;
+      for (let i = 0; i < 4; i++) {
+        const spin = vh.wheelSpinGroups[i];
+        if (spin) spin.rotation.x += spinDelta;
+      }
+      const steerRad = liveSim.vanSteer * 0.48;
+      if (vh.wheelPivots[0]) {
+        vh.wheelPivots[0].rotation.y = THREE.MathUtils.lerp(vh.wheelPivots[0].rotation.y, steerRad, Math.min(1, dt * 10));
+        vh.wheelPivots[0].position.y = store.flatTire ? 0.33 : 0.46;
+        vh.wheelPivots[0].rotation.z = store.flatTire ? 0.16 : 0;
+      }
+      if (vh.wheelPivots[1]) {
+        vh.wheelPivots[1].rotation.y = THREE.MathUtils.lerp(vh.wheelPivots[1].rotation.y, steerRad, Math.min(1, dt * 10));
+      }
+
+      // Body tilt: turn roll + flat-tire lean + gentle suspension bounce when moving
+      if (vh.tiltGroup) {
+        const flatRoll = store.flatTire ? -0.045 : 0;
+        const flatPitch = store.flatTire ? 0.025 : 0;
+        const turnRoll = -liveSim.vanSteer * 0.075 * (liveSim.vanSpeed / 26);
+        vh.tiltGroup.rotation.z = THREE.MathUtils.lerp(vh.tiltGroup.rotation.z, flatRoll + turnRoll, Math.min(1, dt * 7));
+        vh.tiltGroup.rotation.x = THREE.MathUtils.lerp(vh.tiltGroup.rotation.x, flatPitch, Math.min(1, dt * 7));
+        vh.tiltGroup.position.y =
+          Math.abs(liveSim.vanSpeed) > 0.5
+            ? Math.sin(elapsed * (6 + Math.abs(liveSim.vanSpeed) * 0.45)) * 0.018
+            : 0;
+      }
+
+      // Auto-open twin rear cargo doors when stopped at H0/shelters, on foot near rear, or lobby/summary
+      const onFootNearRear = store.mode === 'onFoot' && isNearVanRear(liveSim.walkerX, liveSim.walkerZ);
+      const stopped = Math.abs(liveSim.vanSpeed) < 1.2;
+      let nearDepot = Math.hypot(liveSim.vanX - NODES.H0.x, liveSim.vanZ - NODES.H0.z) < 22;
+      if (!nearDepot) {
+        for (let i = 0; i < store.shelters.length; i++) {
+          const s = store.shelters[i];
+          if (Math.hypot(liveSim.vanX - s.x, liveSim.vanZ - s.z) < 22) {
+            nearDepot = true;
+            break;
+          }
+        }
+      }
+      const doorsOpen = onFootNearRear || (stopped && (nearDepot || !isShiftActive));
+      const targetDoor = doorsOpen ? 2.05 : 0;
+      if (vh.leftDoorPivot) {
+        vh.leftDoorPivot.rotation.y = THREE.MathUtils.lerp(vh.leftDoorPivot.rotation.y, targetDoor, Math.min(1, dt * 6));
+      }
+      if (vh.rightDoorPivot) {
+        vh.rightDoorPivot.rotation.y = THREE.MathUtils.lerp(vh.rightDoorPivot.rotation.y, -targetDoor, Math.min(1, dt * 6));
+      }
+
+      // Pulsing amber emergency beacon + billboard glow sprite
+      const pulse = 0.5 + 0.5 * Math.sin(elapsed * 8.5);
+      if (vh.beaconMat) vh.beaconMat.emissiveIntensity = 0.9 + pulse * 2.9;
+      if (vh.beaconGlowMat) vh.beaconGlowMat.opacity = 0.25 + pulse * 0.65;
+      if (vh.beaconGlowSprite) {
+        const gs = 1.45 + pulse * 0.95;
+        vh.beaconGlowSprite.scale.set(gs, gs, 1);
+      }
+
+      // High-beam flash boost on horn
+      const beamBoost = hornFlashing ? 4.6 : 2.4;
+      if (vh.headlightMat) vh.headlightMat.emissiveIntensity = beamBoost;
+      if (vh.fogMat) vh.fogMat.emissiveIntensity = beamBoost + 0.1;
+      if (vh.ledBarMat) vh.ledBarMat.emissiveIntensity = hornFlashing ? 5.0 : 2.6;
     }
     // Note: walkerRef.current.position.y already holds the current frame's walkBob (0..0.16)
     if (walkerRef.current) {
       walkerRef.current.rotation.order = 'YXZ';
       const bob = isShiftActive && !store.freeCam && store.mode === 'onFoot' ? walkerRef.current.position.y : 0;
       walkerRef.current.position.x = liveSim.walkerX;
-      walkerRef.current.position.y = getDriveHeight(liveSim.walkerX, liveSim.walkerZ) + 0.25 + bob;
+      walkerRef.current.position.y = getDriveHeight(liveSim.walkerX, liveSim.walkerZ) + 0.25 + bob + liveSim.walkerJumpY;
       walkerRef.current.position.z = liveSim.walkerZ;
       walkerRef.current.rotation.y = liveSim.walkerAngle;
-    }
-
-    // Roof compass arrow pointing to target shelter or H0
-    if (compassRef.current) {
-      let targetX: number = NODES.H0.x;
-      let targetZ: number = NODES.H0.z;
-      let hex = 0x22d3ee;
-
-      const activeCargo = store.vanCargo[store.vanCargo.length - 1] || store.footCargo[store.footCargo.length - 1];
-      if (activeCargo && store.shelters.length > 0) {
-        const s =
-          store.shelters.find((sh) => sh.id === activeCargo.targetShelterId && sh.status !== 'full') ||
-          store.shelters.find((sh) => sh.status !== 'full') ||
-          store.shelters[0];
-        targetX = s.x;
-        targetZ = s.z;
-        hex = s.status === 'critical' || s.warmth < 35 ? 0xf43f5e : 0xf59e0b;
-      }
-      const wang = Math.atan2(targetX - liveSim.vanX, targetZ - liveSim.vanZ);
-      compassRef.current.rotation.z = -(wang - liveSim.vanAngle + Math.PI);
-      (compassRef.current.material as THREE.MeshBasicMaterial).color.setHex(hex);
     }
 
     // Remote multiplayer vans smooth lerp
@@ -464,7 +761,15 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
         speedMph: store.mode === 'driving' ? Math.round(Math.abs(liveSim.vanSpeed) * 2.1) : keysPressed['KeyW'] || keysPressed['KeyA'] || keysPressed['KeyS'] || keysPressed['KeyD'] ? 4 : 0,
         wobblePct: Math.round(liveSim.wobble),
         district: districtNameAt(posX, posZ),
-        repairPct: Math.round(Math.min(1, liveSim.repairProgress / 3) * 100),
+        repairPct: Math.round(
+          Math.min(
+            1,
+            liveSim.repairProgress /
+              (isInMaintenanceBay(liveSim.walkerX, liveSim.walkerZ) || isInMaintenanceBay(liveSim.vanX, liveSim.vanZ)
+                ? 1.5
+                : 3.0)
+          ) * 100
+        ),
         actionPrompt: promptText,
       });
     }
@@ -472,88 +777,26 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
 
   return (
     <group>
-      {/* Local Player Delivery Van */}
+      {/* Local Player Delivery Van (Unit 04) */}
       <group ref={vanRef} position={[liveSim.vanX, 0, liveSim.vanZ]}>
         <AssetModel
           assetPath="/assets/van.glb"
-          fallback={
-            <group ref={vanBodyRef}>
-              <mesh position={[0, 1.1, 0]} castShadow>
-                <boxGeometry args={[2.3, 1.65, 4.4]} />
-                <meshLambertMaterial color="#ef4444" flatShading />
-              </mesh>
-              <mesh position={[0, 2.35, -0.5]} castShadow>
-                <boxGeometry args={[2.15, 1.05, 2.1]} />
-                <meshLambertMaterial color="#fef3c7" flatShading />
-              </mesh>
-              {[-0.78, 0.78].map((lx) => (
-                <group key={lx}>
-                  <mesh position={[lx, 1.05, -2.22]}>
-                    <boxGeometry args={[0.42, 0.28, 0.15]} />
-                    <meshBasicMaterial color="#fef9c3" />
-                  </mesh>
-                  <mesh position={[lx, 1.1, 2.22]}>
-                    <boxGeometry args={[0.45, 0.28, 0.15]} />
-                    <meshBasicMaterial ref={lx > 0 ? tlMatRef : undefined} color="#7f1d1d" />
-                  </mesh>
-                </group>
-              ))}
-            </group>
-          }
+          fallback={<DeliveryVan ref={vanHandleRef} variant="local" cargo={vanCargo} />}
         />
 
-        {/* 6 Rear Open Cargo Slots */}
-        {Array.from({ length: MAX_VAN_CARGO }).map((_, i) => {
-          const item = vanCargo[i];
-          return (
-            <mesh
-              key={i}
-              position={[i % 2 === 0 ? -0.52 : 0.52, 2.25 + Math.floor(i / 2) * 0.68, 1.28]}
-              visible={Boolean(item)}
-            >
-              <boxGeometry args={[0.9, 0.62, 0.9]} />
-              <meshStandardMaterial
-                color={item ? CATEGORY_COLORS[item.category] : '#f59e0b'}
-                emissive={item ? CATEGORY_COLORS[item.category] : '#f59e0b'}
-                emissiveIntensity={0.3}
-              />
-            </mesh>
-          );
-        })}
-
-        {/* 4 Wheels (index 3 front-right tilts/drops on flat tire) */}
-        {(
-          [
-            [-1.18, 1.3],
-            [1.18, 1.3],
-            [-1.18, -1.3],
-            [1.18, -1.3],
-          ] as Array<[number, number]>
-        ).map(([wx, wz], idx) => (
-          <mesh
-            key={idx}
-            ref={idx === 3 ? flatWheelRef : undefined}
-            position={[wx, 0.48, wz]}
-            rotation={[0, 0, Math.PI / 2]}
-          >
-            <cylinderGeometry args={[0.48, 0.48, 0.42, 10]} />
-            <meshLambertMaterial color="#0f172a" />
-          </mesh>
-        ))}
-
-        {/* Blinking Orange Flat Tire Ring */}
+        {/* Blinking Orange Flat Tire Ring (under Front-Right wheel) */}
         <mesh
           ref={flatRingRef}
-          position={[1.5, 0.25, -1.3]}
+          position={[1.2, 0.26, -1.78]}
           rotation={[-Math.PI / 2, 0, 0]}
           visible={flatTire}
         >
-          <ringGeometry args={[1.1, 1.5, 24]} />
+          <ringGeometry args={[1.05, 1.48, 24]} />
           <meshBasicMaterial color="#f97316" side={THREE.DoubleSide} />
         </mesh>
 
         {/* Volumetric-style Headlight Cone */}
-        <mesh position={[0, 1.0, -11.6]} rotation={[Math.PI / 2, 0, 0]}>
+        <mesh position={[0, 1.12, -12.8]} rotation={[Math.PI / 2, 0, 0]}>
           <coneGeometry args={[4.8, 19, 14, 1, true]} />
           <meshBasicMaterial
             ref={beamMatRef}
@@ -565,36 +808,11 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
           />
         </mesh>
 
-        {/* 3D Roof Compass Arrow */}
-        <mesh ref={compassRef} position={[0, 4.9, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <coneGeometry args={[0.65, 1.65, 4]} />
-          <meshBasicMaterial color="#38bdf8" />
-        </mesh>
       </group>
 
-      {/* On-Foot Red-Parka Volunteer Character */}
+      {/* On-Foot Articulated Volunteer Field Courier */}
       <group ref={walkerRef} visible={mode === 'onFoot'}>
-        <mesh position={[0, 1.2, 0]} castShadow>
-          <boxGeometry args={[0.95, 1.15, 0.65]} />
-          <meshLambertMaterial color="#ef4444" flatShading />
-        </mesh>
-        <mesh position={[0, 1.85, 0]}>
-          <boxGeometry args={[0.75, 0.2, 0.72]} />
-          <meshLambertMaterial color="#fef3c7" />
-        </mesh>
-        <mesh position={[0, 2.25, 0]}>
-          <boxGeometry args={[0.62, 0.62, 0.62]} />
-          <meshLambertMaterial color="#fde68a" />
-        </mesh>
-        {Array.from({ length: MAX_FOOT_CARGO }).map((_, i) => {
-          const item = footCargo[i];
-          return (
-            <mesh key={i} position={[0, 1.25 + i * 0.6, -0.68]} visible={Boolean(item)}>
-              <boxGeometry args={[0.85, 0.56, 0.72]} />
-              <meshLambertMaterial color={item ? CATEGORY_COLORS[item.category] : '#f59e0b'} />
-            </mesh>
-          );
-        })}
+        <VolunteerCourier ref={courierRef} footCargo={footCargo} />
       </group>
 
       {/* Horn Shockwave Ring */}
@@ -603,7 +821,7 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
         <meshBasicMaterial ref={hornWaveMatRef} color="#38bdf8" transparent opacity={0} side={THREE.DoubleSide} />
       </mesh>
 
-      {/* Remote Multiplayer Vans */}
+      {/* Remote Multiplayer Vans (shared cached geometries, purple/teal Support Unit livery) */}
       {players
         .filter((p) => p.id !== playerId)
         .map((p) => (
@@ -614,14 +832,7 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
             }}
             position={[p.x, 0, p.z]}
           >
-            <mesh position={[0, 1.1, 0]} castShadow>
-              <boxGeometry args={[2.3, 1.65, 4.4]} />
-              <meshLambertMaterial color="#a855f7" flatShading />
-            </mesh>
-            <mesh position={[0, 2.35, -0.5]}>
-              <boxGeometry args={[2.15, 1.05, 2.1]} />
-              <meshLambertMaterial color="#f1f5f9" flatShading />
-            </mesh>
+            <DeliveryVan variant="remote" />
           </group>
         ))}
     </group>

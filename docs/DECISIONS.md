@@ -119,3 +119,106 @@
   4. Applied exact chord-flush pullback math (`pull = sqrt(jR^2 - (w/2)^2) * 0.96` with `jR = maxW * 0.64`) so both asphalt corners kiss junction pads cleanly with zero spiky white stripes.
   5. Raised arched bridge deck edge height slightly (`+0.18 → +0.39`) and added stone bridge-abutment collars at both ends of all 4 bridges in `BRIDGE_DEFS` to frame bridge mouths flush onto road junction pads.
 - **Consequences:** Automated Node audit verifies **0** river clips (`gap >= 8`), **0** nodes near river (`gap >= 14`), **0** acute forks (`minAngle >= 45°`), **0** shelter overlaps (`S1: 25.4`, `S2: 40.4`, `S3: 17.9`), and **0** disconnected nodes across 64 active nodes and 98 edges. Shelter coordinates (`S1/S2/S3/H0`) remain untouched (zero backend changes).
+
+## ADR-016: Detailed Unit 04 Delivery Van with Merged Geometries & Auto-Opening Cargo Bay (2026-12-20)
+- **Context:** The placeholder two-box delivery van lacked winter emergency character and did not match `reference-resources/van-reference.png` or `frostline_dispatch_3d_van_inspector.html`.
+- **Decision:**
+  1. Add `vanTextures.ts` (lazy singleton cache) producing `1024×512` un-mirrored L/R liveries (crimson red Unit `04` for local player, deep purple/teal Unit `02` for remote players), hazard chevrons, `FD-04`/`FD-02` license plates, tagged `BLANKET`/`JACKET`/`KIDS` cargo labels with crossed nylon straps, and radial glow sprites for the pulsing amber beacon & warm interior dome.
+  2. Add `DeliveryVan.tsx` merging all static `RoundedBoxGeometry` and primitive subparts **by material** via `BufferGeometryUtils.mergeGeometries` (cached once at module scope and shared across local + remote vans), rotated `Math.PI` around Y (`+Z → -Z`) and scaled `1.15×` to match road width and colliders.
+  3. Keep zero extra real `PointLight`/`SpotLight`s (strict 60 FPS rule): emissive headlights/fog/LED bar/rear work lights/brake clusters + beacon billboard glow sprite + warm cargo bay dome glow planes + existing volumetric headlight cone.
+  4. Keep `MAX_VAN_CARGO = 6` inside the hollowed cargo bay (`2×2` inner row + `2` lower outer row) with twin hinged rear doors (spare tire on left door, windows, chevrons) auto-opening (`±2.05 rad`) when on foot near the rear bumper, stopped near `H0`/shelters, or in lobby/summary.
+  5. Wire live wheel spin, front steering, body turn-roll, suspension bob, brake/horn flashes, and Front-Right flat-tire drop/tilt aligned with the blinking orange ring at `[1.20, 0.26, -1.78]` inside `VehicleController.tsx` with zero `useFrame` allocations.
+- **Consequences:** Hero-quality Unit 04 emergency van (and shared purple/teal remote vans) faithfully matching the reference sheet & HTML inspector while preserving 60 FPS, zero extra real lights, and zero `useFrame` allocations.
+
+## ADR-017: Van-Local `[E]` Interaction Zones (Rear Cargo vs Front Cab/Bumper) (2026-12-20)
+- **Context:** Overlapping radial checks around the van center made `[E]` unpredictable — players could accidentally enter the cab while trying to claim/load bundles near `H0`, and couldn't reliably tell where to stand to enter vs claim supply.
+- **Decision:** Add shared zero-allocation van-local zone helpers in `liveSim.ts` (`toVanLocalXZ`, `isNearVanRear`, `isNearVanCabEntry`, `isNearVanFlatTire`) consumed identically by both `gameStore.ts` (`handleInteractPress`) and `VehicleController.tsx` (HUD prompts & auto-opening rear doors):
+  - **Rear Cargo Zone** (`localZ ∈ [1.8, 6.2]`, `|localX| <= 3.2`): loads foot cargo, claims ready `H0` supply straight into the van (`claimBundle(..., 'van')`), or takes bundles out; opens twin rear doors automatically.
+  - **Front Cab & Bumper Zone** (`localZ ∈ [-6.4, 0.8]`, `|localX| <= 4.2`): enters the van from either front door or directly in front of the bull bar.
+  - **Flat-Tire Zone** (`localX ∈ [0.4, 3.8]`, `localZ ∈ [-3.8, -0.1]`): hugs the Front-Right tilted wheel.
+- **Consequences:** Zero overlap between claiming supply and entering the van, 1:1 synced prompts and actions, zero `useFrame` allocations, and direct loading into the Unit 04 rear bay at `H0`.
+
+## ADR-018: `[Shift + E]` Tire Repair Shortcut & Live Cargo HUD Visibility (2026-12-20)
+- **Context:** Holding `[E]` near the flat Front-Right wheel triggered `handleInteractPress()` on keydown and entered the van immediately (since the flat wheel overlaps the cab entry zone). At `H0`, standing behind the van hid `Van Cargo X/6` behind `In Arms 0/2`, and `claimBundle` lacked a `try/catch` error toast.
+- **Decision:**
+  1. Rebind flat-tire repair to **`HOLD [Shift + E]`** beside the flat Front-Right wheel (`!e.shiftKey` guard on `keydown` blocks `handleInteractPress()` completely), and freeze walking velocity while holding `Shift + E` so the player never sprints away mid-repair.
+  2. Widen `isNearVanRear` (`localZ ∈ [1.6, 7.2]`, `|localX| <= 4.0`), `isNearVanFlatTire`, and `nearH0` (`32/26 u`), wrap `apiClient.claimBundle` in `try/catch` with explicit `Loaded X into Van (N/6)` / error toasts, and always show `Van Cargo X/6` on the HUD (plus `In Arms Y/2` when on foot).
+  3. Update HUD keybind bar to `E Enter/Exit/Claim` · `Shift+E Repair Tire`.
+- **Consequences:** Flat-tire repair never conflicts with entering the van, players can watch `Van Cargo` increment live while claiming behind the van at `H0`, and network/API errors surface clearly.
+
+## ADR-019: Collection Point H0 Industrial Logistics Yard Overhaul (2026-12-20)
+- **Context:** `H0 (-200, 290)` previously consisted of a single plain warehouse box with 4 road edges slicing through its center and ready bundles lying on the road.
+- **Decision:**
+  1. Rerouted the 4 road edges out of `H0` to a clean south gate anchor `H0_GATE (-200, 342)` (shifting `IND_S` to `(-200, 428)` and dropping `IND_SW-H0_GATE`), keeping `H0` as an off-road fenced compound (`nearLandmark` clear radius `46`) with compound OBB colliders (leaving the wide `22 u` south gate and open-front Maintenance Bay drivable).
+  2. Added `hubTextures.ts` matching `texture-refernece.png` (corrugated slate steel, ribbed roofing tin, weathered concrete, hazard curb striping, amber roll-up bay doors, timber pallets, raw cardboard, chain-link alpha texture, rust-red/steel-blue shipping containers, signage, apron `BAY 1`/`BAY 2` markings, sodium glow, and dynamic Dispatch Office live screen).
+  3. Added `CollectionHubH0.tsx` with static parts merged by material via `mergeGeometries`, live DynamoDB `READY` bundles stacked physically on 3 color-coded Loading Dock staging pads (Blankets Amber / Jackets Teal / Kids' Coats Coral), Cold-Wave-scaling raw donation intake stacks, Dispatch Office beacon + live display, Maintenance Bay (spare tires, red tool chest, workbench, warm floor glow), stacked shipping containers, perimeter chain-link fence, and 4 twin-head sodium floodlights (zero extra real `PointLight`/`SpotLight`s).
+  4. Added `getH0DockPadCategoryAt` & `isInMaintenanceBay` in `liveSim.ts`: `[E]` picks up matching `READY` bundles directly off dock staging pads into arms (while preserving rear-van fast-claim!), `HOLD [Shift + E]` inside the Maintenance Bay grants **faster `1.5s` pit-stop tire repair**, van spawns cleanly inside `BAY 1` facing South (`-205, 302, Math.PI`), Role `[1]` camera moved to the South-East front apron hero angle, and `MiniMapRadar.tsx` draws the compound footprint.
+- **Consequences:** Automated `audit_roads.mjs` passes with **0** river clips, **0** nodes near river, **0** `<45°` forks, **0** shelter overlaps, and **0** disconnected nodes (`64` nodes, `95` edges); zero extra real lights added.
+
+## ADR-020: Expanded H0 Riverfront Campus, Living Yard AI & Solo Auto-Fill (2026-12-20)
+- **Context:** The initial `60×54 u` H0 compound looked compact against the wide empty riverfront beside `PIER_DEFS` and left 4 random white-roofed buildings and a floating spike strip inside the sketched yard zone, with no ambient workers/vans or solo restocking.
+- **Decision:**
+  1. Expanded `H0` across the stepped riverfront zone (`~180 × 120 u`, `x ∈ [-268, -88]`, `z ∈ [200, 320]`) with rectangular `isInsideH0Campus()` exclusion (removing the 4 stray buildings), expanded `FLAT_APRONS[0]` (`x: -178, z: 266, rInner: 96, rOuter: 132`), relocated `spikeHazards[0]` to `(-60, 250)` outside the east fence, and laid a wide paved driveway bridging the south gate **flush** onto `H0_GATE (-200, 342)`.
+  2. Added the **Overflow Storage Annex (`ANNEX B`)**, multi-color stacked **Container Terminal**, **yellow riverfront gantry crane**, **forklift prop**, **1 parked fleet van**, expanded chain-link fence (wide south & west service gates), and 8 twin-head sodium floodlights (zero extra real `PointLight`/`SpotLight`s).
+  3. Added **8 animated hi-vis dock workers** (carrying cardboard boxes / inspecting Maintenance Bay / walking piers) and **2 working AI shuttle vans** (reusing shared `<DeliveryVan />` cached geometries) cruising the wide East Logistics Loop clear of `BAY 1`.
+  4. Added **Solo Auto-Fill** latch in `gameStore.ts`: when `players.length <= 1` and `ready < 3`, auto-packs a balanced mix every `4s` (`2.5s` during Cold Wave) up to `6` ready bundles with a subtle `AUTO-STOCK` HUD badge.
+- **Consequences:** Bustling, full-scale riverfront logistics hub with zero road overlaps, zero extra real lights, zero `useFrame` allocations, and seamless solo playability.
+
+## ADR-021: Stateful Randomized H0 NPCs, Town-Wide AI Logistics Vans & Unified Bundle Textures (2026-12-20)
+- **Context:** Fixed modulo ping-pong loops made H0 workers look repetitive, shuttle vans only circled a small empty East Yard loop, and in-world supply bundles still rendered as plain colored boxes instead of matching the strapped/labeled Unit 04 van cargo textures.
+- **Decision:**
+  1. Replaced H0 worker pacing with a zero-allocation `useRef` state machine (`walk` / `pause` with randomized speeds and `2–6.5s` dwell/crouch timers): **2 Dock Placers** carry tagged bundles from the amber bay doors onto the 3 color-coded staging pads and return empty-handed; **2 Overflow (`ANNEX B`) Carriers** move tagged bundles across the boulevard into the Main Warehouse; **4 Yard Inspectors** roam randomly across Maintenance Bay, West Intake, Gantry/Containers, and River Piers.
+  2. Added `TownLogisticsVans.tsx` mounted in `WinterTown.tsx`: **2 ambient `<DeliveryVan variant="remote" />` vans** follow real `findRoadPath()` routes (`H0_GATE ↔ S2_RD ↔ C1 Roundabout ↔ H0_GATE` and `H0_GATE ↔ Old Market ↔ S1_RD ↔ H0_GATE`) with `5–10s` stop pauses, wheel spin, pulsing beacons, and smooth terrain pitch/roll (purely visual — never competes with DynamoDB score).
+  3. Replaced all plain colored supply boxes (H0 Loading Dock staging pads, NPC carried bundles, Volunteer arm bundles, dropped road bundles, and stolen Winter Chor bundle) with `RoundedBoxGeometry` + `getVanTextures().bundles[category]`.
+- **Consequences:** Organic, purposeful logistics life across the whole `1200×1200` map, unified visual crate identity matching the Unit 04 van cargo bay, zero extra real lights, and zero `useFrame` allocations.
+
+## ADR-022: Detailed & Living Emergency Winter Shelter Campuses (`S1`, `S2`, `S3`) (2026-12-20)
+- **Context:** Shelters previously rendered as small plain wooden lodges lacking the warmth, detail, and activity shown in `reference-resources/shelter/`.
+- **Decision:**
+  1. Expanded `S3`'s diamond road loop (`32 → 44 u`, shifting `RS_E` to `(445, 265)` to keep `audit_roads.mjs` at `0` `<45°` forks!) and widened `S1/S2/S3` `FLAT_APRONS`, `SHELTER_PLAZAS`, `nearLandmark` clear radii, and compound OBB colliders so **all 3 shelters** host the exact same spacious `~38 × 34 u` fenced campus (zero backend changes!).
+  2. Added `shelterTextures.ts` (weathered brick, dark timber siding, `S1`/`S2`/`S3` district signboards, `VOLUNTEER DROP-OFF`, `EMERGENCY POWER`, and `SHELTER DELIVERY ONLY` apron).
+  3. Added `ShelterCampuses.tsx` sharing merged geometry buckets across all 3 shelters (brick/timber 2-story lodge, tin gable roof + snow, gabled porch w/ fairy lights & ramp, right-side Drop-Off Bay stacking **live delivered strapped/labeled crates**, generator shed + fuel drums + firewood, crackling fire brazier + smoke puffs + pulsing roof beacon, red shipping container, chain-link perimeter fence, and **4 stateful NPCs per shelter** = 12 total). Zero extra real `PointLight`/`SpotLight`s added.
+  4. Synced shelter lodge footprints and fenced borders onto `MiniMapRadar.tsx`.
+- **Consequences:** Uniformly detailed, warm, bustling winter shelter campuses across Pine Ridge, Civic Square, and Residential with `0/0/0/0/0` road audit violations and 60 FPS preserved.
+
+## ADR-023: Expanded `S1` Pine Ridge Sanctuary Campus Wing (2026-12-20)
+- **Context:** Shelter `S1 (52, -352)` has over `110 u` of open hillside to the North and East, offering room for a full multi-building mountain sanctuary campus without altering any roads or backend coordinates.
+- **Decision:**
+  1. Added `isInsideS1Campus()` (`x ∈ [30, 152]`, `z ∈ [-418, -324]`) in `worldGen.ts`, widened `S1`'s `FLAT_APRONS` entry (`x: 92, z: -368, rInner: 62, rOuter: 98`) in `terrain.ts`, and added OBB colliders for all new structures and outer `114×86 u` fence (keeping the wide south gate open).
+  2. Added `ShelterS1Expansion.tsx` with merged static buckets and zero extra real `PointLight`/`SpotLight`s: **Dormitory Cabin**, **Soup Kitchen / Dining Hall** (`DINING HALL — SOUP KITCHEN` sign + chimney smoke), **Medical / First-Aid Tent** (red cross emblem), **Wood-Storage Barn** + firewood racks, **second Fire Pit Courtyard** w/ benches & flickering flames, elevated **Water Tower**, horizontal **Fuel Tank**, 3 inside pine trees, internal drive-through loop, 3 sodium floodlights, and **6 extra stateful NPCs** (`10` total at `S1`!).
+  3. Hid `S1`'s inner East/North fence inside `ShelterCampuses.tsx` so the main lodge flows seamlessly into the sanctuary wing, and synced all new `S1` buildings onto `MiniMapRadar.tsx`.
+- **Consequences:** Signature multi-building Pine Ridge sanctuary landmark with zero road edits, `0/0/0/0/0` road audit violations, zero extra real lights, and 60 FPS preserved.
+
+## ADR-024: All-Town 18-Variant 4-Sided Building Upgrade, Shared PBR Atlas & Private Gardens (2026-12-20)
+- **Context:** Town buildings previously used 4 single-box archetypes (with `residential` falling through to `'cottage'`), leaving rear/side walls plain and lacking Residential yard fences or Civic Square plaza borders. The HTML prototype atlas (`reference-resources/house-models/`) also detailed only the front facade.
+- **Decision:**
+  1. Created `buildingAtlas.ts`: lazy singleton `1024×1024` `4×4` PBR texture atlas (`map`, `bumpMap`, `roughnessMap`, `emissiveMap`) with `8px` edge-replicated bleed gutters and linear per-part vertex colors so neutral tiles (stucco, timber, slate, corrugated steel, awnings, roll doors) tint richly inside one `MeshStandardMaterial`.
+  2. Expanded `worldGen.ts` `BuildingArchetype` to `'woodsman' | 'alpine' | 'shop' | 'civic' | 'residential' | 'industrial'` with seeded `variant: 0 | 1 | 2`, tuned per-variant height ranges matching prototype aspect ratios, and `isSpotClearForYard()` preventing any yard fence/prop from touching roads or neighbors.
+  3. Created `townBuildingPrototypes.ts` with all **18 normalized 4-sided variants** (`1A–C`, `2A–C`, `M_A–C`, `3A–C`, `4A–C`, `5A–C` — side/rear windows, shutters, doors, balconies, dormers, fire escapes, firewood, downpipes, utility boxes; `5C` adapted cleanly for inland lots without fake water), world-baked terrain-snapped Residential fenced gardens (`81` lots) & Civic plaza curbs/planters/benches (`130` lots) with `castShadow = false`, and an upgraded `C1` Clock Tower Plaza Courtyard (`4` corner garden beds, balustrade ring, radial walkways, benches, bollard lanterns).
+  4. Refactored `DistrictBuildings.tsx` down to **`22` runtime draw calls** (net `-2` vs `24` before!), added 1-draw-call shared warm porch/portico radial glow decals, kept `H0` and `S1–S3` untouched, and updated `MiniMapRadar.tsx` footprint tints.
+- **Consequences:** All `497` town buildings now feature rich 360° 4-sided architecture, real brick/log/limestone/slate/corrugated PBR texture grain, private fenced yards, and an upgraded `C1` plaza with `0/0/0/0/0` road audit violations, `0` extra real lights, `0` `useFrame` loops/allocations, and `0` net draw-call growth.
+
+## ADR-025: Curbside Traffic Lights, Off-Road Chai Kiosks, Low-Profile Spike Strips & Interior Block Fill (2026-12-20)
+- **Context:** Free Cam inspection found a traffic light on asphalt (`+8/+8` hardcoded offset in `LivingStreets.tsx`), an Old Market chai stall sitting straight on road asphalt, oversized orange spike barricades (`5.2×0.9×1.4` w/ `1.2 u` floating red cones), and large empty interior snow pockets inside Residential/Civic/South blocks.
+- **Decision:**
+  1. Removed the `+8/+8` offset on traffic lights and derived all `4` signal poles along perpendicular road shoulders (`roadGap = +2.4 u`), facing oncoming traffic with zero extra real lights.
+  2. Replaced hardcoded chai stall coordinates with a verified off-road picker (`roadGap` `7.2–39 u`) facing nearby intersections, and upgraded stalls to cozy wooden winter chai kiosks with timber deck, counter, snow-capped sloped awning, hanging lantern glow, and soft round steam puffs.
+  3. Replaced oversized orange spike barricades with low-profile `3.2×0.12×0.56` dark steel single-lane spike strips (`5` small metallic cones + amber end reflectors) aligned strictly perpendicular to road lanes (`r = 2.2`, drivers can weave around them).
+  4. Added interior pocket building configs (`497 → 544` buildings) and pine/birch mini-park scatter (`331` pines, `78` birches) inside the empty interior blocks using existing `InstancedMesh`es (`0` extra draw calls).
+- **Consequences:** Clean streets with zero floating/blocking props, readable single-lane hazards, lively filled interior blocks, `0/0/0/0/0` road audit violations, and `0` extra real lights.
+
+## ADR-026: Auto-Drive Fix, Mudguard Alignment & Articulated Volunteer Field Courier (2026-12-20)
+- **Context:** Auto-Drive spun in place at turns and cut through `S1`'s roof, the roof compass arrow cluttered the van view, Unit 04's mudguards projected sideways, and the on-foot Volunteer was a 3-box red stack.
+- **Decision:**
+  1. Cached Dijkstra routes once per trip in `autoDriveRouteRef` with strict forward waypoint progression (`8.5 u`), shortest-arc smooth steering with turn slowdown, and open south-gate shelter approaches (`PR_S → S1`, `S3_S → S3`, `S2_RD → S2`) parking cleanly on the outdoor `DELIVERY ONLY` apron (`shZ + 10.5`, stop radius `4.5 u`).
+  2. Removed the floating 3D roof compass arrow (`compassRef`).
+  3. Replaced Unit 04's sideways-rotated `CylinderGeometry` mudguards with compact curved `TorusGeometry(0.49, 0.058, 6, 14, Math.PI)` half-arches rotated `[0, π/2, 0]` hugging all 4 tires.
+  4. Added `volunteerTextures.ts` and `VolunteerCourier.tsx` (faithful 14-pivot articulated rig from the reference HTML: quilted `FROSTLINE DISPATCH` parka front/back, hi-vis bands, shearling collar, Nordic beanie, forehead goggles, emissive headlamp cone, backpack + rolled amber blanket, blinking green radio LED, strapped carried bundles, zero extra real lights) animated smoothly in `VehicleController.tsx`'s existing `useFrame` (Idle Breath, Walk, Walk Carry, Sprint, Tire-Repair Crouch).
+- **Consequences:** Silky Auto-Drive parking, cleaner Unit 04 silhouette, expressive articulated Volunteer courier, zero extra real lights, and zero `useFrame` allocations.
+
+## ADR-027: Closer On-Foot Camera/FOV & Distance-Synced Courier Gait (2026-12-20)
+- **Context:** On-foot Volunteer shared the wide driving camera (`volCamDist = 20`, min `10`), and the walk cycle drove `elapsed * 7.0 / 10.5` at `12.5 / 18.5 u/s`, causing ice-skating and mid-stride snapping on `Shift`.
+- **Decision:**
+  1. Added dedicated `footCamDist: 8.5` (`[4.5, 18]` scroll zoom), `footCamPitch: 0.24` (`[0.06, 1.05]` drag), chest/head aim (`wY + 2.35`), and smooth dynamic FOV (`48°` on foot / `55°` driving / `50°` other modes) in `CameraRig.tsx` and `liveSim.ts`.
+  2. Replaced the wall-clock `elapsed` walk cycle in `VehicleController.tsx` with a continuous distance-synced `liveSim.gaitPhase` integrator (`strideUnits`: `2.15` walk / `2.65` sprint), balanced pace (`7.8 u/s` walk / `12.6 u/s` sprint), speed-scaled stride amplitude (`amp`), and synced carried-bundle sway.
+- **Consequences:** Heroic close third-person framing on foot, grounded planted footsteps with zero `Shift` mid-stride snap, smooth stop transitions, and zero `useFrame` allocations.

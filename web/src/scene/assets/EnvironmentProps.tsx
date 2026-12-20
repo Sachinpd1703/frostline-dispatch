@@ -644,14 +644,10 @@ export function EnvironmentProps({ layout }: { layout: WorldLayout }) {
         />
       </mesh>
 
-      {/* Cobblestone District Plazas seated on flattened aprons */}
+      {/* Cobblestone District Plazas seated on flattened aprons (H0 renders its own full riverfront concrete campus) */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[NODES.M1.x, m1Y + 0.08, NODES.M1.z]} receiveShadow>
         <circleGeometry args={[30, 28]} />
         <meshStandardMaterial map={tex.cobble} roughness={0.86} color="#d6c5b3" />
-      </mesh>
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[NODES.H0.x - 10, h0Y + 0.08, NODES.H0.z + 8]} receiveShadow>
-        <planeGeometry args={[76, 56]} />
-        <meshStandardMaterial map={tex.cobble} roughness={0.9} color="#94a3b8" />
       </mesh>
       {SHELTER_PLAZAS.map((sp) => (
         <mesh

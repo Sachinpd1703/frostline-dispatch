@@ -6,6 +6,7 @@ import { DistrictBuildings } from './assets/DistrictBuildings';
 import { CameraSnow, EnvironmentProps } from './assets/EnvironmentProps';
 import { LivingStreets } from './assets/LivingStreets';
 import { SkyDome } from './assets/SkyDome';
+import { TownLogisticsVans } from './assets/TownLogisticsVans';
 import { liveSim } from './liveSim';
 import { NODES, type WorldLayout } from './worldGen';
 
@@ -81,6 +82,7 @@ export function WinterTown({ layout }: { layout: WorldLayout }) {
       <EnvironmentProps layout={layout} />
       <DistrictBuildings layout={layout} />
       <LivingStreets layout={layout} />
+      <TownLogisticsVans />
       <CameraSnow />
     </>
   );
