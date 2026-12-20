@@ -222,3 +222,18 @@
   1. Added dedicated `footCamDist: 8.5` (`[4.5, 18]` scroll zoom), `footCamPitch: 0.24` (`[0.06, 1.05]` drag), chest/head aim (`wY + 2.35`), and smooth dynamic FOV (`48°` on foot / `55°` driving / `50°` other modes) in `CameraRig.tsx` and `liveSim.ts`.
   2. Replaced the wall-clock `elapsed` walk cycle in `VehicleController.tsx` with a continuous distance-synced `liveSim.gaitPhase` integrator (`strideUnits`: `2.15` walk / `2.65` sprint), balanced pace (`7.8 u/s` walk / `12.6 u/s` sprint), speed-scaled stride amplitude (`amp`), and synced carried-bundle sway.
 - **Consequences:** Heroic close third-person framing on foot, grounded planted footsteps with zero `Shift` mid-stride snap, smooth stop transitions, and zero `useFrame` allocations.
+
+## ADR-028: Minimal Diegetic UI Redesign (Zero Capsule Floods) (2026-12-20)
+- **Context:** The HUD relied heavily on stacked `rounded-2xl`/`rounded-full` `backdrop-blur-md` glassmorphic pills, cyan gradient buttons, persistent 7-keybind strips, lobby badge floods, and redundant `TIRES OK` / `AUTO-STOCK` tags, obscuring the 3D alpine night town.
+- **Decision:**
+  1. Added lightweight flat HUD utilities in `web/src/index.css` (`.hud-text-shadow`, `.hud-scrim-top`, `.hud-scrim-bottom`, `.hud-surface` at `2px` radius with `1px` hairline border).
+  2. Refactored `web/src/ui/HUD.tsx`: ultra-lean top bar (inline `SHIFT`/`WARMTH`/`DELIVERED` + underline role/Free Cam tabs + `Audio` + `Menu` popover hiding Room Code, Seed/Regen, Shelter statuses, and Controls reference), left-border inline toasts, bare amber action prompt, removed persistent bottom keybind bar, unified `FreeCamToolbar`, single-line hairline role toolbars (`Supply`/`Volunteer`/`Dispatcher`), bare typographic bottom-right speedometer + thin cargo/stability bars (`FLAT TIRE` shown only when flat), stripped lobby prose/badges, and flat hairline modals for Reroute & Shift Summary.
+  3. Refactored `web/src/ui/MiniMapRadar.tsx`: removed rounded card frame and floating distance pill, rendering a crisp `1px`-edged square radar with bare district/GPS text beneath, and flattened the `[M]` full map modal to `hud-surface`.
+- **Consequences:** Significantly cleaner, unobstructed 3D viewport with consistent flat typographic hierarchy, zero 3D/backend changes, and intact keyboard shortcuts (`1–4`, `F`, `M`, `Q/W/E`, `Esc`, `?`).
+
+## ADR-029: Lobby Free Cam Shelter Preview & Free Cam Minimap/Teleport (2026-12-20)
+- **Context:** Inspecting the map from the lobby (`Inspect Map [F]`) left `S1`, `S2`, and `S3` shelter campuses missing because `useGameStore.shelters` is `[]` until a room starts, and Free Cam lacked a minimap in lobby mode (and tracked the van instead of the Free Cam position/yaw in-shift).
+- **Decision:**
+  1. Added `PREVIEW_SHELTERS` fallback from `SHELTER_PLAZAS` in `ShelterCampuses.tsx` and `MiniMapRadar.tsx` so all 3 full shelter campuses (buildings, braziers, beacons, smoke, NPCs) and map dots render whenever room shelters aren't loaded yet.
+  2. Mounted `<MiniMapRadar layout={layout} />` in lobby Free Cam (`HUD.tsx`), switched radar tracking in Free Cam to `liveSim.freeCamX/Z/Yaw` (`CAM · M` label, GPS route hidden), and wired clicking the `[M]` expanded map in Free Cam to teleport Free Cam (`Math.max(freeCamY, getTerrainHeight + 28)`) while keeping current yaw/pitch and auto-closing the map.
+- **Consequences:** Complete, faithful map inspection from the lobby and seamless Free Cam navigation with zero backend changes.

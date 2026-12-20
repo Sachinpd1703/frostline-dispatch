@@ -13,3 +13,21 @@ body,
   background-color: #060b16;
   font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
+
+.hud-text-shadow {
+  text-shadow: 0 1px 3px rgba(2, 6, 23, 0.92), 0 0 12px rgba(2, 6, 23, 0.55);
+}
+
+.hud-scrim-top {
+  background: linear-gradient(to bottom, rgba(6, 11, 22, 0.62) 0%, rgba(6, 11, 22, 0) 100%);
+}
+
+.hud-scrim-bottom {
+  background: linear-gradient(to top, rgba(6, 11, 22, 0.68) 0%, rgba(6, 11, 22, 0) 100%);
+}
+
+.hud-surface {
+  background-color: rgba(9, 16, 29, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 2px;
+}

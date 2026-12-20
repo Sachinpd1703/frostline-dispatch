@@ -4,6 +4,7 @@ import { findRoadPath, resolveGpsTarget } from '../scene/navigation';
 import {
   BRIDGE_DEFS,
   EXIT_HIGHWAYS,
+  getTerrainHeight,
   NODES,
   PIER_DEFS,
   RIVER_SAMPLES,
@@ -14,6 +15,19 @@ import {
   type WorldLayout,
 } from '../scene/worldGen';
 import { useGameStore } from '../store/gameStore';
+import type { Shelter } from '../types/game';
+
+const PREVIEW_MAP_SHELTERS: Shelter[] = SHELTER_PLAZAS.map((sp) => ({
+  id: sp.id,
+  name: sp.id,
+  x: sp.x,
+  z: sp.z,
+  needed: { blankets: 3, jackets: 2, coats: 2 },
+  filled: { blankets: 0, jackets: 0, coats: 0 },
+  reserved: { blankets: 0, jackets: 0, coats: 0 },
+  warmth: 80,
+  status: 'normal',
+}));
 
 const RADAR_SIZE = 172;
 const FULL_SIZE = 600;
@@ -303,8 +317,11 @@ export function MiniMapRadar({ layout }: { layout: WorldLayout }) {
 
   const district = useGameStore((s) => s.hudMetrics.district);
   const mode = useGameStore((s) => s.mode);
+  const freeCam = useGameStore((s) => s.freeCam);
   const mapExpanded = useGameStore((s) => s.mapExpanded);
   const toggleMapExpanded = useGameStore((s) => s.toggleMapExpanded);
+  const setMapExpanded = useGameStore((s) => s.setMapExpanded);
+  const teleportFreeCam = useGameStore((s) => s.teleportFreeCam);
   const customWaypoint = useGameStore((s) => s.customWaypoint);
   const setCustomWaypoint = useGameStore((s) => s.setCustomWaypoint);
   const clearCustomWaypoint = useGameStore((s) => s.clearCustomWaypoint);
@@ -344,16 +361,31 @@ export function MiniMapRadar({ layout }: { layout: WorldLayout }) {
   useEffect(() => {
     const id = setInterval(() => {
       const state = useGameStore.getState();
-      const pxWorld = state.mode === 'driving' ? liveSim.vanX : liveSim.walkerX;
-      const pzWorld = state.mode === 'driving' ? liveSim.vanZ : liveSim.walkerZ;
-      const heading = state.mode === 'driving' ? liveSim.vanAngle : liveSim.walkerAngle;
+      const mapShelters = state.shelters.length > 0 ? state.shelters : PREVIEW_MAP_SHELTERS;
+      const pxWorld = state.freeCam
+        ? liveSim.freeCamX
+        : state.mode === 'driving'
+          ? liveSim.vanX
+          : liveSim.walkerX;
+      const pzWorld = state.freeCam
+        ? liveSim.freeCamZ
+        : state.mode === 'driving'
+          ? liveSim.vanZ
+          : liveSim.walkerZ;
+      const heading = state.freeCam
+        ? liveSim.freeCamYaw
+        : state.mode === 'driving'
+          ? liveSim.vanAngle
+          : liveSim.walkerAngle;
 
-      const target = resolveGpsTarget({
-        customWaypoint: state.customWaypoint,
-        vanCargo: state.vanCargo,
-        footCargo: state.footCargo,
-        shelters: state.shelters,
-      });
+      const target = state.freeCam
+        ? null
+        : resolveGpsTarget({
+            customWaypoint: state.customWaypoint,
+            vanCargo: state.vanCargo,
+            footCargo: state.footCargo,
+            shelters: mapShelters,
+          });
 
       const gps = target ? findRoadPath(pxWorld, pzWorld, target.x, target.z) : null;
       if (target && gps) {
@@ -397,7 +429,7 @@ export function MiniMapRadar({ layout }: { layout: WorldLayout }) {
           ctx.globalAlpha = 1;
         }
 
-        for (const s of state.shelters) {
+        for (const s of mapShelters) {
           ctx.fillStyle = s.status === 'full' ? '#22c55e' : s.status === 'critical' || s.warmth < 35 ? '#f43f5e' : '#f59e0b';
           ctx.beginPath();
           ctx.arc(s.x, s.z, 12, 0, Math.PI * 2);
@@ -538,7 +570,7 @@ export function MiniMapRadar({ layout }: { layout: WorldLayout }) {
         // Shelters with labels
         ctx.font = `bold ${Math.round(10 * Math.max(0.55, invZ))}px sans-serif`;
         const markerR = 7 * Math.max(0.55, invZ);
-        for (const s of state.shelters) {
+        for (const s of mapShelters) {
           const [sx, sy] = w2c(s.x, s.z, FULL_SIZE);
           ctx.fillStyle = s.status === 'full' ? '#22c55e' : s.status === 'critical' || s.warmth < 35 ? '#f43f5e' : '#f59e0b';
           ctx.beginPath();
@@ -654,95 +686,114 @@ export function MiniMapRadar({ layout }: { layout: WorldLayout }) {
     v.moved = false;
     if (wasDrag || e.button !== 0) return;
 
-    // Regular click drops custom GPS waypoint in world coordinates (accounting for zoom + pan!)
+    // Regular click teleports in Free Cam, or drops custom GPS waypoint in gameplay
     const [cx, cy] = screenToCanvas(e);
     const mapX = (cx - FULL_SIZE / 2 - v.panX) / v.zoom + FULL_SIZE / 2;
     const mapY = (cy - FULL_SIZE / 2 - v.panY) / v.zoom + FULL_SIZE / 2;
     const wx = (mapX / FULL_SIZE) * (WORLD_HALF * 2) - WORLD_HALF;
     const wz = (mapY / FULL_SIZE) * (WORLD_HALF * 2) - WORLD_HALF;
+    if (useGameStore.getState().freeCam) {
+      const targetY = Math.max(liveSim.freeCamY, getTerrainHeight(wx, wz) + 28);
+      teleportFreeCam(wx, targetY, wz, liveSim.freeCamYaw, liveSim.freeCamPitch);
+      setMapExpanded(false);
+      return;
+    }
     setCustomWaypoint({ x: Math.round(wx), z: Math.round(wz), label: 'PIN' });
   };
 
   return (
     <>
-      {/* Compact Bottom-Left GTA Rotating Radar */}
+      {/* Compact Bottom-Left Borderless Rotating Radar */}
       <button
         type="button"
         onClick={toggleMapExpanded}
-        className="pointer-events-auto group text-left rounded-2xl border border-slate-700/80 hover:border-sky-400/70 bg-slate-900/85 p-1.5 backdrop-blur-md shadow-xl transition"
+        className="pointer-events-auto group text-left transition"
         title="Click or press M to open full interactive map"
       >
-        <div className="relative">
-          <canvas ref={radarCanvasRef} width={RADAR_SIZE} height={RADAR_SIZE} className="block rounded-xl bg-slate-950/90" />
-          {navText && (
-            <div
-              className="absolute bottom-1.5 left-1/2 -translate-x-1/2 rounded-full bg-slate-950/90 border border-slate-700/80 px-2 py-0.5 text-[9px] font-bold font-mono whitespace-nowrap shadow"
-              style={{ color: navColor }}
-            >
+        <canvas
+          ref={radarCanvasRef}
+          width={RADAR_SIZE}
+          height={RADAR_SIZE}
+          className="block rounded-[2px] border border-slate-400/30 group-hover:border-slate-200/70 bg-slate-950/90 transition"
+        />
+        <div className="hud-text-shadow flex items-baseline justify-between gap-2 pt-1 text-[10px] tabular-nums">
+          <span className="truncate max-w-[92px] font-medium text-slate-200">{district}</span>
+          {navText ? (
+            <span className="font-mono font-semibold whitespace-nowrap" style={{ color: navColor }}>
               {navText}
-            </div>
+            </span>
+          ) : (
+            <span className="font-mono text-slate-400 group-hover:text-slate-200 transition">
+              {freeCam ? 'CAM' : mode === 'driving' ? 'VAN' : 'FOOT'} · M
+            </span>
           )}
-        </div>
-        <div className="flex items-center justify-between px-1 pt-1 text-[9px] text-slate-400 font-mono">
-          <span className="truncate max-w-[92px] text-sky-300 font-semibold">{district}</span>
-          <span className="group-hover:text-sky-300 transition">{mode === 'driving' ? 'VAN' : 'FOOT'} · [M]</span>
         </div>
       </button>
 
       {/* Expandable Full-Screen Interactive North-Up Map with Zoom & Pan */}
       {mapExpanded && (
         <div
-          className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"
+          className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-[#060b16]/80 p-4"
           onClick={toggleMapExpanded}
         >
           <div
-            className="rounded-3xl border border-sky-400/40 bg-slate-900/95 p-4 shadow-2xl flex flex-col gap-2.5 max-w-[92vw]"
+            className="hud-surface flex max-w-[92vw] flex-col gap-2.5 p-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-400/15 pb-2.5">
               <div>
-                <div className="text-xs font-extrabold uppercase tracking-widest text-sky-300">
-                  Frostline Town Map · GPS Navigation
+                <div className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-100">
+                  Town Map
                 </div>
                 <div className="text-[11px] text-slate-400">
-                  Click to drop GPS pin · Scroll to zoom · Drag to pan · Right-click to clear
+                  {freeCam
+                    ? 'Click teleport · Scroll zoom · Drag pan'
+                    : 'Click pin · Scroll zoom · Drag pan · Right-click clear'}
                 </div>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-2.5 text-[11px]">
                 <button
+                  type="button"
                   onClick={() => applyZoom(viewRef.current.zoom * 0.8)}
-                  className="rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 px-2 py-1 text-xs font-bold text-white"
+                  className="px-1.5 py-0.5 font-mono text-slate-300 hover:text-white transition"
                   title="Zoom Out"
                 >
                   −
                 </button>
-                <span className="font-mono text-[11px] text-sky-300 min-w-[36px] text-center">{zoomUi.toFixed(1)}×</span>
+                <span className="min-w-[34px] text-center font-mono tabular-nums text-slate-200">
+                  {zoomUi.toFixed(1)}×
+                </span>
                 <button
+                  type="button"
                   onClick={() => applyZoom(viewRef.current.zoom * 1.25)}
-                  className="rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 px-2 py-1 text-xs font-bold text-white"
+                  className="px-1.5 py-0.5 font-mono text-slate-300 hover:text-white transition"
                   title="Zoom In"
                 >
                   +
                 </button>
                 {zoomUi > 1 && (
                   <button
+                    type="button"
                     onClick={resetView}
-                    className="rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 px-2 py-1 text-[10px] font-bold text-slate-200"
+                    className="text-slate-400 hover:text-white transition"
                   >
                     Reset
                   </button>
                 )}
                 {customWaypoint && (
                   <button
+                    type="button"
                     onClick={clearCustomWaypoint}
-                    className="rounded-lg border border-purple-400/50 bg-purple-500/20 px-2.5 py-1 text-[11px] font-bold text-purple-200 hover:bg-purple-500/35"
+                    className="text-purple-300 hover:text-purple-200 transition"
                   >
                     Clear Pin
                   </button>
                 )}
+                <span className="h-3 w-px bg-slate-600/60" />
                 <button
+                  type="button"
                   onClick={toggleMapExpanded}
-                  className="rounded-lg bg-slate-700 hover:bg-slate-600 px-3 py-1 text-[11px] font-bold text-white"
+                  className="font-semibold text-slate-200 hover:text-white transition"
                 >
                   Close [M]
                 </button>
@@ -764,21 +815,21 @@ export function MiniMapRadar({ layout }: { layout: WorldLayout }) {
                 e.preventDefault();
                 clearCustomWaypoint();
               }}
-              className="block rounded-2xl border border-slate-700 cursor-grab active:cursor-grabbing w-[min(78vw,66vh)] h-[min(78vw,66vh)] select-none"
+              className="block h-[min(78vw,66vh)] w-[min(78vw,66vh)] select-none rounded-[2px] border border-slate-400/20 cursor-grab active:cursor-grabbing"
             />
 
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-300 px-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
               <div className="flex flex-wrap items-center gap-3">
-                <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-full bg-cyan-400 inline-block" /> H0 Hub</span>
-                <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block" /> Shelter</span>
-                <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block" /> Full</span>
-                <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-full bg-purple-400 inline-block" /> Pin / Chor</span>
-                <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm bg-orange-500 inline-block" /> Spikes</span>
-                <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-full bg-sky-400/50 inline-block" /> Black Ice</span>
+                <span className="flex items-center gap-1.5"><i className="inline-block h-2 w-2 rounded-full bg-cyan-400" /> H0 Hub</span>
+                <span className="flex items-center gap-1.5"><i className="inline-block h-2 w-2 rounded-full bg-amber-400" /> Shelter</span>
+                <span className="flex items-center gap-1.5"><i className="inline-block h-2 w-2 rounded-full bg-emerald-400" /> Full</span>
+                <span className="flex items-center gap-1.5"><i className="inline-block h-2 w-2 rounded-full bg-purple-400" /> Pin / Chor</span>
+                <span className="flex items-center gap-1.5"><i className="inline-block h-2 w-2 bg-orange-500" /> Spikes</span>
+                <span className="flex items-center gap-1.5"><i className="inline-block h-2 w-2 rounded-full bg-sky-400/60" /> Ice</span>
               </div>
               {navText && (
-                <span className="font-mono font-bold" style={{ color: navColor }}>
-                  GPS: {navText}
+                <span className="font-mono font-semibold tabular-nums" style={{ color: navColor }}>
+                  {navText}
                 </span>
               )}
             </div>

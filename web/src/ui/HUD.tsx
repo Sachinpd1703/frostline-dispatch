@@ -1,14 +1,13 @@
 import { useEffect, useState } from 'react';
-import { isLiveAwsMode } from '../api/client';
 import { CATEGORY_COLORS, NODES, type WorldLayout } from '../scene/worldGen';
 import { MAX_FOOT_CARGO, MAX_VAN_CARGO, useGameStore } from '../store/gameStore';
 import type { BundleCategory, RoleId } from '../types/game';
 import { MiniMapRadar } from './MiniMapRadar';
 
 const ROLE_LABELS: Record<RoleId, string> = {
-  1: '[1] Supply',
-  2: '[2] Volunteer',
-  3: '[3] Dispatcher',
+  1: '1 Supply',
+  2: '2 Volunteer',
+  3: '3 Dispatcher',
 };
 
 const FREE_CAM_SPOTS: Array<{ label: string; x: number; y: number; z: number; yaw: number; pitch: number }> = [
@@ -21,6 +20,73 @@ const FREE_CAM_SPOTS: Array<{ label: string; x: number; y: number; z: number; ya
   { label: 'S2 Civic', x: NODES.S2.x + 42, y: 30, z: NODES.S2.z + 48, yaw: 0.72, pitch: -0.38 },
   { label: 'S3 Cres', x: NODES.S3.x + 55, y: 42, z: NODES.S3.z + 65, yaw: 0.7, pitch: -0.44 },
 ];
+
+const CONTROLS_REF: Array<[string, string]> = [
+  ['WASD', 'Move / Drive'],
+  ['E', 'Enter · Exit · Claim'],
+  ['Shift + E', 'Repair Flat Tire'],
+  ['Space', 'Horn / Scare Chors'],
+  ['Drag / Scroll', 'Camera Orbit / Zoom'],
+  ['M', 'Full Town Map'],
+  ['1 / 2 / 3 / 4', 'Roles & Free Cam'],
+];
+
+function FreeCamToolbar({
+  readout,
+  fogOn,
+  exitLabel,
+  onToggleFog,
+  onExit,
+  onTeleport,
+}: {
+  readout: string;
+  fogOn: boolean;
+  exitLabel: string;
+  onToggleFog: () => void;
+  onExit: () => void;
+  onTeleport: (x: number, y: number, z: number, yaw: number, pitch: number) => void;
+}) {
+  return (
+    <div className="pointer-events-auto flex flex-col items-center gap-1.5">
+      <div className="hud-surface flex flex-wrap items-center justify-center gap-3 px-3.5 py-1.5 text-[11px]">
+        <span className="font-semibold uppercase tracking-[0.14em] text-amber-400">Free Cam</span>
+        <span className="h-3 w-px bg-slate-600/60" />
+        <span className="font-mono tabular-nums text-slate-200">
+          {readout || 'Drag Look · WASD Fly · E/Q Up/Down'}
+        </span>
+        <span className="h-3 w-px bg-slate-600/60" />
+        <button
+          type="button"
+          onClick={onToggleFog}
+          className={`text-[11px] font-medium transition ${
+            fogOn ? 'text-slate-300 hover:text-white' : 'text-amber-300 hover:text-amber-200'
+          }`}
+        >
+          Fog {fogOn ? 'On' : 'Off'}
+        </button>
+        <button
+          type="button"
+          onClick={onExit}
+          className="border-b border-amber-400/70 text-[11px] font-semibold text-white hover:text-amber-300 transition"
+        >
+          {exitLabel}
+        </button>
+      </div>
+      <div className="hud-text-shadow flex flex-wrap items-center justify-center gap-x-3 gap-y-1 px-2 text-[10px] tracking-wide text-slate-300">
+        {FREE_CAM_SPOTS.map((spot) => (
+          <button
+            key={spot.label}
+            type="button"
+            onClick={() => onTeleport(spot.x, spot.y, spot.z, spot.yaw, spot.pitch)}
+            className="hover:text-amber-300 transition"
+          >
+            {spot.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export function HUD({ layout }: { layout: WorldLayout }) {
   const seed = useGameStore((s) => s.seed);
@@ -35,7 +101,6 @@ export function HUD({ layout }: { layout: WorldLayout }) {
   const flatTire = useGameStore((s) => s.flatTire);
   const localBonusScore = useGameStore((s) => s.localBonusScore);
   const localDeliveries = useGameStore((s) => s.localDeliveries);
-  const autoStockActive = useGameStore((s) => s.autoStockActive);
   const highlightedBundleId = useGameStore((s) => s.highlightedBundleId);
   const reroutePrompt = useGameStore((s) => s.reroutePrompt);
   const toasts = useGameStore((s) => s.toasts);
@@ -66,6 +131,7 @@ export function HUD({ layout }: { layout: WorldLayout }) {
   const [playerName, setPlayerName] = useState('Volunteer 1');
   const [now, setNow] = useState(Date.now());
   const [scoreSubmitted, setScoreSubmitted] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 500);
@@ -80,12 +146,20 @@ export function HUD({ layout }: { layout: WorldLayout }) {
         toggleMapExpanded();
         return;
       }
-      if (e.code === 'Escape' && useGameStore.getState().mapExpanded) {
-        setMapExpanded(false);
+      if (e.code === 'Escape') {
+        if (useGameStore.getState().mapExpanded) {
+          setMapExpanded(false);
+          return;
+        }
+        setMenuOpen(false);
         return;
       }
       if (k === '4' || k === 'f') {
         toggleFreeCam();
+        return;
+      }
+      if (e.key === '?') {
+        setMenuOpen((prev) => !prev);
         return;
       }
       const st = useGameStore.getState();
@@ -113,130 +187,92 @@ export function HUD({ layout }: { layout: WorldLayout }) {
     }
   }, [meta?.status, scoreSubmitted, submitScore]);
 
+  // LOBBY & PRE-SHIFT FREE CAM
   if (!roomId || !meta) {
     if (freeCam) {
       return (
-        <div className="pointer-events-none fixed inset-x-0 bottom-4 z-40 flex flex-col items-center gap-2 px-3">
-          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-amber-400/45 bg-slate-900/90 px-3 py-2 backdrop-blur-md shadow-2xl">
-            <span className="rounded-lg bg-amber-400/20 px-2 py-1 text-[10px] font-extrabold uppercase tracking-wider text-amber-300 border border-amber-400/35">
-              Free Cam
-            </span>
-            <span className="font-mono text-[11px] text-slate-200 px-1.5">
-              {hudMetrics.freeCamReadout || 'Drag to look · WASD fly · E/Q up/down'}
-            </span>
-            <button
-              onClick={toggleFreeCamFog}
-              className={`rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
-                freeCamFog
-                  ? 'border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700'
-                  : 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
-              }`}
-            >
-              {freeCamFog ? 'Fog: ON' : 'Fog: OFF'}
-            </button>
-            <button
-              onClick={toggleFreeCam}
-              className="rounded-lg bg-sky-400 px-2.5 py-1 text-[10px] font-extrabold text-slate-950 hover:bg-sky-300 transition"
-            >
-              Back to Lobby [F]
-            </button>
+        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex items-end justify-between gap-4 px-4 pb-3 sm:px-5 sm:pb-4">
+          <div className="hud-scrim-bottom fixed inset-x-0 bottom-0 h-32 -z-10" />
+          <MiniMapRadar layout={layout} />
+          <div className="mx-auto">
+            <FreeCamToolbar
+              readout={hudMetrics.freeCamReadout}
+              fogOn={freeCamFog}
+              exitLabel="Back [F]"
+              onToggleFog={toggleFreeCamFog}
+              onExit={toggleFreeCam}
+              onTeleport={teleportFreeCam}
+            />
           </div>
-          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-xl border border-slate-700/80 bg-slate-900/85 px-2.5 py-1.5 backdrop-blur-md">
-            {FREE_CAM_SPOTS.map((spot) => (
-              <button
-                key={spot.label}
-                onClick={() => teleportFreeCam(spot.x, spot.y, spot.z, spot.yaw, spot.pitch)}
-                className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[10px] font-semibold text-slate-200 hover:border-amber-400 hover:text-amber-300 transition"
-              >
-                {spot.label}
-              </button>
-            ))}
-          </div>
-          <div className="rounded-xl border border-slate-700/60 bg-slate-900/75 px-3 py-1 text-[10px] text-slate-300 backdrop-blur-md">
-            <strong className="text-white">Drag</strong> Look &bull; <strong className="text-white">WASD</strong> Fly &bull;{' '}
-            <strong className="text-white">E/Space</strong> Up &bull; <strong className="text-white">Q/C</strong> Down &bull;{' '}
-            <strong className="text-white">Shift</strong> Boost &bull; <strong className="text-white">Scroll</strong> Speed
-          </div>
+          <div className="hidden sm:block w-[172px]" />
         </div>
       );
     }
 
     return (
-      <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4">
-        <div className="w-full max-w-md rounded-3xl border border-sky-400/35 bg-slate-900/90 p-7 text-center shadow-2xl">
-          <div className="flex items-center justify-center gap-2 mb-3">
-            <span className="rounded-full bg-sky-500/15 px-3 py-1 text-[10px] font-bold uppercase tracking-widest text-sky-300 border border-sky-400/30">
-              1200×1200 Organic Winter World
-            </span>
-            <span className="rounded-full bg-slate-800 px-2.5 py-1 text-[10px] font-semibold text-slate-300 border border-slate-700">
-              {isLiveAwsMode() ? 'AWS DynamoDB Live' : 'Local 2-Tab Sync'}
-            </span>
-          </div>
-
-          <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight bg-gradient-to-br from-white via-sky-100 to-sky-400 bg-clip-text text-transparent">
+      <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#060b16]/65 p-6">
+        <div className="w-full max-w-sm">
+          <h1 className="hud-text-shadow text-4xl font-semibold tracking-tight text-slate-50">
             Frostline Dispatch
           </h1>
-          <p className="mt-2 text-xs sm:text-sm text-slate-300 leading-relaxed">
-            Free-roam across 5 snowy districts. Drive from <strong className="text-cyan-300">H0 Hub</strong>, press{' '}
-            <strong className="text-white">E</strong> to step out on foot, load <strong className="text-amber-300">winter bundles</strong>{' '}
-            (DynamoDB atomic claims), dodge <strong className="text-orange-400">spike barricades</strong> &amp;{' '}
-            <strong className="text-sky-300">black ice</strong>, and scare <strong className="text-purple-300">Winter Chors</strong> with{' '}
-            <strong className="text-white">Space</strong>.
+          <p className="hud-text-shadow mt-1.5 text-sm text-slate-300">
+            Winter relief logistics · 3:00 shift
           </p>
 
-          <div className="mt-5 space-y-3 text-left">
+          <div className="mt-7 space-y-4 border-t border-slate-400/20 pt-5">
             <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+              <label className="block text-[10px] font-medium uppercase tracking-[0.16em] text-slate-400 mb-1.5">
                 Callsign
               </label>
               <input
                 value={playerName}
                 onChange={(e) => setPlayerName(e.target.value)}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-sky-400 focus:outline-none"
+                className="w-full rounded-[2px] border border-slate-400/25 bg-[#09101d]/85 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-slate-200 focus:outline-none"
                 placeholder="Volunteer 1"
               />
             </div>
 
             <button
+              type="button"
               onClick={() => void startOrJoinRoom(undefined, playerName)}
-              className="w-full rounded-2xl bg-gradient-to-r from-sky-400 to-cyan-400 py-3.5 text-sm font-extrabold text-slate-950 hover:brightness-110 active:scale-[0.98] transition shadow-xl shadow-sky-500/25"
+              className="w-full rounded-[2px] bg-slate-100 py-2.5 text-sm font-semibold text-slate-950 hover:bg-white transition"
             >
-              Start Night Shift (3:00)
+              Start Shift
             </button>
 
-            <button
-              onClick={toggleFreeCam}
-              className="w-full rounded-xl border border-amber-400/40 bg-amber-500/10 hover:bg-amber-500/20 py-2 text-xs font-bold text-amber-300 transition"
-            >
-              Inspect Map (Free Cam · F)
-            </button>
-
-            <div className="flex gap-2 pt-2 border-t border-slate-800">
+            <div className="flex gap-2">
               <input
                 value={joinCode}
                 onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                placeholder="JOIN ROOM CODE"
-                className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono uppercase text-white focus:border-sky-400 focus:outline-none"
+                placeholder="Room code"
+                className="flex-1 rounded-[2px] border border-slate-400/25 bg-[#09101d]/85 px-3 py-2 text-xs font-mono uppercase tracking-wider text-slate-100 placeholder-slate-500 focus:border-slate-200 focus:outline-none"
               />
               <button
+                type="button"
                 onClick={() => joinCode.trim() && void startOrJoinRoom(joinCode.trim(), playerName)}
-                className="rounded-xl border border-slate-600 bg-slate-800 hover:bg-slate-700 px-4 py-2 text-xs font-bold text-white transition"
+                className="rounded-[2px] border border-slate-400/30 bg-[#09101d]/75 px-4 py-2 text-xs font-medium text-slate-200 hover:border-slate-200 hover:text-white transition"
               >
                 Join
               </button>
             </div>
-          </div>
 
-          <div className="mt-4 text-[11px] text-slate-400">
-            <strong className="text-slate-200">WASD</strong> Move &bull; <strong className="text-slate-200">E</strong>{' '}
-            Exit/Load/Repair &bull; <strong className="text-slate-200">Space</strong> Horn &bull;{' '}
-            <strong className="text-slate-200">1/2/3</strong> Cameras
+            <div className="pt-1 flex items-center justify-between text-xs text-slate-400">
+              <button
+                type="button"
+                onClick={toggleFreeCam}
+                className="hud-text-shadow text-amber-300/90 hover:text-amber-200 border-b border-transparent hover:border-amber-300/60 pb-0.5 transition"
+              >
+                Inspect Map [F]
+              </button>
+              <span className="text-[11px] text-slate-500">WASD · E · Space · M</span>
+            </div>
           </div>
         </div>
       </div>
     );
   }
 
+  // IN-GAME HUD
   const remainingSec = Math.max(0, Math.ceil((meta.endsAt - now) / 1000));
   const mins = Math.floor(remainingSec / 60);
   const secs = String(remainingSec % 60).padStart(2, '0');
@@ -246,133 +282,197 @@ export function HUD({ layout }: { layout: WorldLayout }) {
   const repairDashOffset = 226.2 * (1 - hudMetrics.repairPct / 100);
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-2.5 sm:p-3.5">
+    <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between">
+      {/* Subtle Top & Bottom Edge Scrims for Legibility */}
+      <div className="hud-scrim-top fixed inset-x-0 top-0 h-20 -z-10" />
+      <div className="hud-scrim-bottom fixed inset-x-0 bottom-0 h-32 -z-10" />
+
       {/* TOP BAR */}
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-          <div className="rounded-2xl border border-slate-700/70 bg-slate-900/75 px-3 py-1.5 backdrop-blur-md">
-            <div className="text-[9px] uppercase tracking-widest text-slate-400 font-bold">Warmth Saved</div>
-            <div className="text-lg sm:text-xl font-extrabold text-amber-400 font-mono leading-tight">{totalScore}</div>
-          </div>
-          <div className="rounded-2xl border border-slate-700/70 bg-slate-900/75 px-3 py-1.5 backdrop-blur-md">
-            <div className="text-[9px] uppercase tracking-widest text-slate-400 font-bold">Delivered</div>
-            <div className="text-lg sm:text-xl font-extrabold text-emerald-400 font-mono leading-tight">{totalDeliveries}</div>
-          </div>
-          <div className="rounded-2xl border border-slate-700/70 bg-slate-900/75 px-3 py-1.5 backdrop-blur-md">
-            <div className="text-[9px] uppercase tracking-widest text-slate-400 font-bold">Shift</div>
-            <div className={`text-lg sm:text-xl font-extrabold font-mono leading-tight ${remainingSec < 30 ? 'text-rose-400' : 'text-white'}`}>
-              {mins}:{secs}
-            </div>
-          </div>
-
-          {/* Shelter Demand Badges */}
-          <div className="hidden lg:flex rounded-2xl border border-slate-700/70 bg-slate-900/75 px-2.5 py-2 gap-2 backdrop-blur-md">
-            {shelters.map((s) => {
-              const urgent = s.status === 'critical' || s.warmth < 35;
-              return (
-                <div
-                  key={s.id}
-                  className={`flex items-center gap-1.5 px-2 py-0.5 rounded-lg border text-[10px] font-bold ${
-                    s.status === 'full'
-                      ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
-                      : urgent
-                        ? 'border-rose-500/60 bg-rose-500/15 text-rose-200'
-                        : 'border-slate-700 bg-slate-950/60 text-slate-200'
-                  }`}
-                >
-                  <span>{s.name.split(' ')[0]}</span>
-                  <span className="flex gap-0.5">
-                    {(['blankets', 'jackets', 'coats'] as BundleCategory[]).map((cat) => (
-                      <span
-                        key={cat}
-                        className="w-2 h-2 rounded-sm inline-block"
-                        style={{ backgroundColor: CATEGORY_COLORS[cat] }}
-                      />
-                    ))}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Camera / Role Switcher */}
-        <div className="pointer-events-auto rounded-2xl border border-slate-700/70 bg-slate-900/75 p-1 flex items-center gap-1 backdrop-blur-md">
-          {([1, 2, 3] as RoleId[]).map((r) => (
-            <button
-              key={r}
-              onClick={() => setRole(r)}
-              className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold transition ${
-                !freeCam && role === r
-                  ? 'bg-gradient-to-br from-sky-400 to-cyan-500 text-slate-950 font-extrabold shadow-lg shadow-sky-500/30'
-                  : 'text-slate-200 hover:bg-slate-800/70'
+      <header className="relative flex items-start justify-between gap-4 px-4 pt-3 sm:px-5 sm:pt-3.5">
+        {/* Left: Timer + Warmth + Delivered inline */}
+        <div className="hud-text-shadow flex items-baseline gap-4 text-slate-200">
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-slate-400">Shift</span>
+            <span
+              className={`font-mono text-lg font-semibold tabular-nums leading-none ${
+                remainingSec < 30 ? 'text-rose-400' : 'text-slate-50'
               }`}
             >
-              {ROLE_LABELS[r]}
-            </button>
-          ))}
-          <button
-            onClick={toggleFreeCam}
-            className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold transition ${
-              freeCam
-                ? 'bg-gradient-to-br from-amber-300 to-amber-500 text-slate-950 font-extrabold shadow-lg shadow-amber-500/30'
-                : 'text-amber-300 hover:bg-slate-800/70'
-            }`}
-            title="Toggle Free Cam (4 or F)"
-          >
-            [4] Free Cam
-          </button>
+              {mins}:{secs}
+            </span>
+          </div>
+          <span className="h-3.5 w-px self-center bg-slate-400/25" />
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-slate-400">Warmth</span>
+            <span className="font-mono text-base font-semibold tabular-nums leading-none text-amber-400">
+              {totalScore}
+            </span>
+          </div>
+          <div className="hidden sm:flex items-baseline gap-1.5">
+            <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-slate-400">Delivered</span>
+            <span className="font-mono text-base font-semibold tabular-nums leading-none text-slate-100">
+              {totalDeliveries}
+            </span>
+          </div>
         </div>
 
-        {/* Room Code, Seed + Regen, Audio */}
-        <div className="pointer-events-auto flex items-center gap-1.5">
+        {/* Center: Plain Underline Tabs */}
+        <nav className="pointer-events-auto hud-text-shadow flex items-center gap-4 sm:gap-5">
+          {([1, 2, 3] as RoleId[]).map((r) => {
+            const active = !freeCam && role === r;
+            return (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setRole(r)}
+                className={`border-b-2 pb-1 text-xs transition ${
+                  active
+                    ? 'border-slate-100 font-semibold text-white'
+                    : 'border-transparent font-medium text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {ROLE_LABELS[r]}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={toggleFreeCam}
+            title="Toggle Free Cam (4 or F)"
+            className={`border-b-2 pb-1 text-xs transition ${
+              freeCam
+                ? 'border-amber-400 font-semibold text-amber-300'
+                : 'border-transparent font-medium text-amber-300/75 hover:text-amber-200'
+            }`}
+          >
+            4 Free Cam
+          </button>
+        </nav>
+
+        {/* Right: Cold Wave (only when active) + Audio + Menu Popover */}
+        <div className="pointer-events-auto relative flex items-center gap-4">
           {meta.coldWaveActive && (
-            <div className="animate-pulse rounded-xl border border-rose-500/70 bg-rose-950/90 px-2.5 py-1.5 text-[11px] font-bold text-rose-200">
-              COLD WAVE 2x
-            </div>
+            <span className="hud-text-shadow text-[11px] font-semibold uppercase tracking-[0.12em] text-rose-400 animate-pulse">
+              Cold Wave ×2
+            </span>
           )}
           <button
-            onClick={() => {
-              void navigator.clipboard?.writeText(roomId);
-              useGameStore.getState().pushToast(`Copied room code ${roomId}`, 'info');
-            }}
-            className="rounded-xl border border-slate-700 bg-slate-900/75 px-2.5 py-1.5 text-[11px] font-mono font-bold text-sky-300 hover:bg-slate-800"
-            title="Copy Room Code"
-          >
-            {roomId}
-          </button>
-          <div className="hidden sm:flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900/75 px-2.5 py-1.5">
-            <span className="text-[10px] text-slate-400 uppercase font-bold">Seed</span>
-            <span className="font-mono text-[11px] text-sky-300 font-bold">{seed}</span>
-            <button
-              onClick={() => void regenWorld()}
-              className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-400/35 hover:bg-sky-400 hover:text-slate-950 transition"
-            >
-              Regen
-            </button>
-          </div>
-          <button
+            type="button"
             onClick={toggleMute}
-            className="rounded-xl border border-slate-700 bg-slate-900/75 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+            className="hud-text-shadow text-xs font-medium text-slate-300 hover:text-white transition"
           >
             {muted ? 'Muted' : 'Audio'}
           </button>
-        </div>
-      </div>
+          <button
+            type="button"
+            onClick={() => setMenuOpen((prev) => !prev)}
+            className={`hud-text-shadow border-b-2 pb-0.5 text-xs font-medium transition ${
+              menuOpen
+                ? 'border-slate-100 text-white'
+                : 'border-transparent text-slate-300 hover:text-white'
+            }`}
+            title="Room, Shelters & Controls (?)"
+          >
+            Menu
+          </button>
 
-      {/* TOASTS — tucked neatly under the top bar */}
-      <div className="flex flex-col items-center gap-1.5 mt-2 mb-auto">
+          {menuOpen && (
+            <div className="hud-surface absolute right-0 top-7 z-40 w-64 p-3.5 text-xs text-slate-200 shadow-2xl space-y-3.5">
+              {/* Room & Seed */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] uppercase tracking-[0.14em] text-slate-400">Room</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(roomId);
+                      useGameStore.getState().pushToast(`Copied room code ${roomId}`, 'info');
+                    }}
+                    className="font-mono font-semibold text-slate-100 hover:text-amber-300 transition"
+                    title="Copy Room Code"
+                  >
+                    {roomId}
+                  </button>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] uppercase tracking-[0.14em] text-slate-400">Seed</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-slate-300">{seed}</span>
+                    <button
+                      type="button"
+                      onClick={() => void regenWorld()}
+                      className="border-b border-slate-500 text-[10px] font-medium text-slate-200 hover:border-amber-400 hover:text-amber-300 transition"
+                    >
+                      Regen
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Shelters */}
+              <div className="border-t border-slate-400/15 pt-2.5 space-y-1.5">
+                <div className="text-[10px] uppercase tracking-[0.14em] text-slate-400">Shelters</div>
+                {shelters.map((s) => {
+                  const urgent = s.status === 'critical' || s.warmth < 35;
+                  return (
+                    <div key={s.id} className="flex items-center justify-between text-[11px]">
+                      <span className="flex items-center gap-1.5 text-slate-200">
+                        <span
+                          className={`inline-block h-1.5 w-1.5 rounded-full ${
+                            s.status === 'full'
+                              ? 'bg-emerald-400'
+                              : urgent
+                                ? 'bg-rose-400'
+                                : 'bg-amber-400'
+                          }`}
+                        />
+                        {s.name.split(' ')[0]}
+                      </span>
+                      <span className="flex items-center gap-2 font-mono tabular-nums text-[10px]">
+                        <span className="flex gap-0.5">
+                          {(['blankets', 'jackets', 'coats'] as BundleCategory[]).map((cat) => (
+                            <span
+                              key={cat}
+                              className="inline-block h-1.5 w-1.5"
+                              style={{ backgroundColor: CATEGORY_COLORS[cat] }}
+                            />
+                          ))}
+                        </span>
+                        <span className={urgent ? 'text-rose-300' : 'text-slate-300'}>{s.warmth}%</span>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Controls Reference */}
+              <div className="border-t border-slate-400/15 pt-2.5 space-y-1">
+                <div className="text-[10px] uppercase tracking-[0.14em] text-slate-400 mb-1">Controls</div>
+                {CONTROLS_REF.map(([keyLabel, desc]) => (
+                  <div key={keyLabel} className="flex items-center justify-between text-[11px]">
+                    <span className="font-mono text-slate-200">{keyLabel}</span>
+                    <span className="text-slate-400">{desc}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </header>
+
+      {/* TOASTS — slim inline left-border notifications */}
+      <div className="mt-2 mb-auto flex flex-col items-center gap-1">
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`rounded-full px-4 py-1.5 text-xs font-semibold shadow-xl border backdrop-blur-md ${
+            className={`border-l-2 bg-[#09101d]/82 px-3 py-1 text-xs font-medium ${
               t.kind === 'error'
-                ? 'border-rose-500/70 bg-rose-950/90 text-rose-200'
+                ? 'border-rose-400 text-rose-200'
                 : t.kind === 'warn'
-                  ? 'border-amber-400/60 bg-amber-950/90 text-amber-200'
+                  ? 'border-amber-400 text-amber-200'
                   : t.kind === 'success'
-                    ? 'border-emerald-400/60 bg-emerald-950/90 text-emerald-200'
-                    : 'border-sky-400/50 bg-slate-900/90 text-sky-100'
+                    ? 'border-emerald-400 text-emerald-200'
+                    : 'border-slate-300 text-slate-100'
             }`}
           >
             {t.text}
@@ -381,284 +481,242 @@ export function HUD({ layout }: { layout: WorldLayout }) {
       </div>
 
       {/* BOTTOM ROW */}
-      <div className="flex items-end justify-between gap-3 w-full">
+      <div className="flex w-full items-end justify-between gap-4 px-4 pb-3 sm:px-5 sm:pb-4">
         <MiniMapRadar layout={layout} />
 
-        {/* Bottom-Center Dock: Role Panels, Free Cam Inspector, Prompts & Controls */}
-        <div className="flex flex-col items-center gap-1.5 mb-0.5 max-w-2xl">
+        {/* Bottom-Center: Bare Action Prompt + Single-Line Role / Free Cam Toolbar */}
+        <div className="flex max-w-2xl flex-col items-center gap-2 pb-0.5">
           {!freeCam && hudMetrics.actionPrompt && (
-            <div className="rounded-full border border-amber-400/55 bg-slate-900/85 px-4 py-1.5 text-xs sm:text-sm font-bold text-amber-300 backdrop-blur-md shadow-lg">
+            <div className="hud-text-shadow text-xs sm:text-sm font-semibold tracking-wide text-amber-300">
               {hudMetrics.actionPrompt}
             </div>
           )}
 
           {freeCam && (
-            <div className="pointer-events-auto rounded-2xl border border-amber-400/45 bg-slate-900/90 px-3 py-2 backdrop-blur-md space-y-1.5 shadow-xl">
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <span className="text-[10px] uppercase tracking-widest text-amber-300 font-extrabold">
-                  Free Cam
-                </span>
-                <span className="font-mono text-[11px] text-slate-200">
-                  {hudMetrics.freeCamReadout || 'Drag Look · WASD Fly · E/Q Up/Down'}
-                </span>
-                <button
-                  onClick={toggleFreeCamFog}
-                  className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold transition ${
-                    freeCamFog
-                      ? 'border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700'
-                      : 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
-                  }`}
-                >
-                  {freeCamFog ? 'Fog: ON' : 'Fog: OFF'}
-                </button>
-                <button
-                  onClick={toggleFreeCam}
-                  className="rounded-lg bg-slate-700 hover:bg-slate-600 px-2 py-0.5 text-[10px] font-bold text-white"
-                >
-                  Exit [F]
-                </button>
-              </div>
-              <div className="flex flex-wrap justify-center gap-1 pt-1 border-t border-slate-800">
-                {FREE_CAM_SPOTS.map((spot) => (
-                  <button
-                    key={spot.label}
-                    onClick={() => teleportFreeCam(spot.x, spot.y, spot.z, spot.yaw, spot.pitch)}
-                    className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[10px] font-semibold text-slate-200 hover:border-amber-400 hover:text-amber-300 transition"
-                  >
-                    {spot.label}
-                  </button>
-                ))}
-              </div>
-              <div className="text-[10px] text-slate-400 text-center">
-                Drag Look &bull; WASD Fly &bull; E/Space Up &bull; Q/C Down &bull; Shift Boost &bull; Scroll Speed
-              </div>
-            </div>
+            <FreeCamToolbar
+              readout={hudMetrics.freeCamReadout}
+              fogOn={freeCamFog}
+              exitLabel="Exit [F]"
+              onToggleFog={toggleFreeCamFog}
+              onExit={toggleFreeCam}
+              onTeleport={teleportFreeCam}
+            />
           )}
 
           {!freeCam && role === 1 && (
-            <div className="pointer-events-auto rounded-2xl border border-cyan-400/40 bg-slate-900/85 px-4 py-2 backdrop-blur-md flex flex-wrap items-center justify-center gap-2.5 shadow-xl">
-              <div>
-                <div className="text-[10px] uppercase tracking-widest text-cyan-300 font-bold">H0 Collection Hub Dock</div>
-                <div className="text-[11px] text-slate-200">
-                  Ready: <strong className="text-white font-mono">{readyBundles.length}</strong>/10 · Blocked:{' '}
-                  <strong className="text-emerald-400 font-mono">{meta.conflictsAvoided}</strong>
-                </div>
-              </div>
+            <div className="pointer-events-auto hud-surface flex flex-wrap items-center justify-center gap-3 px-3.5 py-1.5 text-[11px]">
+              <span className="font-mono tabular-nums text-slate-300">
+                Ready <strong className="text-white">{readyBundles.length}</strong>/10
+                <span className="mx-2 text-slate-600">·</span>
+                Blocked <strong className="text-slate-100">{meta.conflictsAvoided}</strong>
+              </span>
+              <span className="h-3 w-px bg-slate-600/60" />
               {(
                 [
-                  ['blankets', 'Q · Blanket', 'bg-amber-400 text-slate-950'],
-                  ['jackets', 'W · Jacket', 'bg-teal-400 text-slate-950'],
-                  ['coats', 'E · Kids Coat', 'bg-rose-400 text-slate-950'],
-                ] as Array<[BundleCategory, string, string]>
-              ).map(([cat, label, cls]) => (
+                  ['blankets', 'Q Blanket'],
+                  ['jackets', 'W Jacket'],
+                  ['coats', 'E Kids Coat'],
+                ] as Array<[BundleCategory, string]>
+              ).map(([cat, label]) => (
                 <button
                   key={cat}
+                  type="button"
                   onClick={() => void packBundle(cat)}
-                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold active:scale-95 transition ${cls}`}
+                  className="flex items-center gap-1.5 font-medium text-slate-200 hover:text-white transition"
                 >
+                  <span
+                    className="inline-block h-2 w-2"
+                    style={{ backgroundColor: CATEGORY_COLORS[cat] }}
+                  />
                   + {label}
                 </button>
               ))}
             </div>
           )}
 
-          {!freeCam && role === 3 && (
-            <div className="pointer-events-auto rounded-2xl border border-sky-400/35 bg-slate-900/85 px-3 py-2 backdrop-blur-md space-y-1.5 shadow-xl">
-              <div className="flex flex-wrap justify-center gap-1.5">
-                {shelters.map((s) => (
+          {!freeCam && role === 2 && readyBundles.length > 0 && (
+            <div className="pointer-events-auto hud-surface flex flex-wrap items-center justify-center gap-3 px-3.5 py-1.5 text-[11px]">
+              {readyBundles.slice(0, 3).map((b) => {
+                const isHl = b.id === highlightedBundleId;
+                return (
                   <button
-                    key={s.id}
-                    onClick={() => void setPriority(s.id)}
-                    className={`rounded-xl border px-2.5 py-1 text-left text-[11px] transition ${
-                      meta.priorityShelterId === s.id
-                        ? 'border-rose-400 bg-rose-950/75 text-white'
-                        : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500'
+                    key={b.id}
+                    type="button"
+                    onClick={() => void claimBundle(b.id, 'van')}
+                    className={`flex items-center gap-1.5 border-b pb-0.5 font-medium transition ${
+                      isHl
+                        ? 'border-amber-400 text-amber-300'
+                        : 'border-transparent text-slate-200 hover:border-slate-300 hover:text-white'
                     }`}
                   >
-                    <div className="font-bold">{s.name}</div>
-                    <div className="text-[10px] text-slate-400">
-                      Warmth {s.warmth}% · {s.status.toUpperCase()}
-                    </div>
+                    <span
+                      className="inline-block h-2 w-2"
+                      style={{ backgroundColor: CATEGORY_COLORS[b.category] }}
+                    />
+                    Claim {b.category}
                   </button>
-                ))}
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800 text-[10px]">
-                <span className="text-slate-400">Drag/Q/E to Orbit · Scroll to Zoom</span>
-                <div className="flex gap-1.5">
-                  <button
-                    onClick={() => void triggerEvent('WALKIN_FULL')}
-                    className="rounded-lg bg-slate-800 hover:bg-slate-700 px-2 py-0.5 font-semibold text-emerald-300"
-                  >
-                    Trigger Walk-In Full
-                  </button>
-                  <button
-                    onClick={() => void triggerEvent('COLD_WAVE')}
-                    className="rounded-lg bg-slate-800 hover:bg-slate-700 px-2 py-0.5 font-semibold text-rose-300"
-                  >
-                    Trigger Cold Wave (2x)
-                  </button>
-                </div>
-              </div>
+                );
+              })}
             </div>
           )}
 
-          {!freeCam && role === 2 && (
-            <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-slate-700/70 bg-slate-900/80 px-3 py-1.5 backdrop-blur-md">
-              {readyBundles.slice(0, 3).map((b) => (
-                <button
-                  key={b.id}
-                  onClick={() => void claimBundle(b.id, 'van')}
-                  className={`rounded-lg border px-2 py-1 text-[11px] font-bold transition ${
-                    b.id === highlightedBundleId
-                      ? 'border-white bg-amber-400 text-slate-950 animate-pulse'
-                      : 'border-slate-600 bg-slate-800 text-slate-100 hover:border-sky-400'
-                  }`}
-                >
-                  Claim {b.category}
-                </button>
-              ))}
-              {autoStockActive && (
-                <span className="rounded-lg border border-cyan-400/45 bg-cyan-950/75 px-2 py-1 text-[10px] font-bold text-cyan-200">
-                  AUTO-STOCK
-                </span>
-              )}
-            </div>
-          )}
-
-          {!freeCam && (
-            <div className="hidden md:flex rounded-xl border border-slate-700/70 bg-slate-900/75 px-3 py-1 text-[10px] text-slate-300 items-center gap-2.5 backdrop-blur-md">
-              <span>
-                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">WASD</kbd> Move
-              </span>
-              <span className="opacity-40">&bull;</span>
-              <span>
-                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">E</kbd> Enter/Exit/Claim
-              </span>
-              <span className="opacity-40">&bull;</span>
-              <span>
-                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">Shift+E</kbd> Repair Tire
-              </span>
-              <span className="opacity-40">&bull;</span>
-              <span>
-                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">Space</kbd> Horn
-              </span>
-              <span className="opacity-40">&bull;</span>
-              <span>
-                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">Drag/Scroll</kbd> Cam
-              </span>
-              <span className="opacity-40">&bull;</span>
-              <span>
-                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">M</kbd> Map
-              </span>
-              <span className="opacity-40">&bull;</span>
-              <span>
-                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">1/2/3/4</kbd> Cameras
-              </span>
+          {!freeCam && role === 3 && (
+            <div className="pointer-events-auto hud-surface flex flex-wrap items-center justify-center gap-3 px-3.5 py-1.5 text-[11px]">
+              {shelters.map((s) => {
+                const active = meta.priorityShelterId === s.id;
+                const urgent = s.status === 'critical' || s.warmth < 35;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => void setPriority(s.id)}
+                    className={`flex items-center gap-1.5 border-b-2 pb-0.5 transition ${
+                      active
+                        ? 'border-rose-400 font-semibold text-white'
+                        : 'border-transparent font-medium text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <span>{s.name.split(' ')[0]}</span>
+                    <span
+                      className={`font-mono tabular-nums text-[10px] ${
+                        s.status === 'full'
+                          ? 'text-emerald-300'
+                          : urgent
+                            ? 'text-rose-300'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {s.warmth}%
+                    </span>
+                  </button>
+                );
+              })}
+              <span className="h-3 w-px bg-slate-600/60" />
+              <button
+                type="button"
+                onClick={() => void triggerEvent('WALKIN_FULL')}
+                className="font-medium text-slate-300 hover:text-emerald-300 transition"
+              >
+                Walk-In Full
+              </button>
+              <button
+                type="button"
+                onClick={() => void triggerEvent('COLD_WAVE')}
+                className="font-medium text-slate-300 hover:text-rose-300 transition"
+              >
+                Cold Wave
+              </button>
             </div>
           )}
         </div>
 
-        {/* Bottom-Right: Speedometer, Tires, 6-Slot Cargo, Stability */}
-        <div className="pointer-events-auto rounded-2xl border border-slate-700/70 bg-slate-900/80 px-3.5 py-2.5 min-w-[180px] sm:min-w-[215px] space-y-2 backdrop-blur-md shadow-xl">
-          <div className="flex items-baseline justify-between">
-            <div>
-              <span className="text-2xl sm:text-3xl font-extrabold font-mono text-white">{hudMetrics.speedMph}</span>
-              <span className="text-[10px] text-slate-400 ml-1 uppercase font-semibold">mph</span>
-            </div>
-            <div
-              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                flatTire
-                  ? 'bg-rose-500/25 text-rose-300 border-rose-500/50 animate-pulse'
-                  : 'bg-emerald-500/20 text-emerald-300 border-emerald-400/35'
-              }`}
-            >
-              {flatTire ? 'FLAT TIRE' : 'TIRES OK'}
-            </div>
-          </div>
-
-          <div>
-            <div className="flex justify-between text-[9px] uppercase font-bold text-slate-400 mb-1">
-              <span>Van Cargo</span>
-              <span className="font-mono text-sky-300">
-                {vanCargo.length}/{MAX_VAN_CARGO}
+        {/* Bottom-Right: Bare Typographic Readout */}
+        <div className="hud-text-shadow flex min-w-[138px] sm:min-w-[162px] flex-col items-end gap-2">
+          <div className="flex flex-col items-end">
+            {flatTire && (
+              <span className="mb-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-rose-400 animate-pulse">
+                Flat Tire · Shift+E
+              </span>
+            )}
+            <div className="flex items-baseline gap-1">
+              <span className="font-mono text-3xl sm:text-4xl font-semibold tabular-nums leading-none text-slate-50">
+                {hudMetrics.speedMph}
+              </span>
+              <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-slate-400">
+                mph
               </span>
             </div>
-            <div className="grid grid-cols-6 gap-1">
-              {Array.from({ length: MAX_VAN_CARGO }).map((_, i) => {
-                const b = vanCargo[i];
-                return (
-                  <div
-                    key={i}
-                    className="h-3 rounded-sm border border-slate-700"
-                    style={b ? { backgroundColor: CATEGORY_COLORS[b.category] } : undefined}
-                  />
-                );
-              })}
-            </div>
           </div>
 
-          {mode === 'onFoot' && (
+          <div className="w-full space-y-1.5">
             <div>
-              <div className="flex justify-between text-[9px] uppercase font-bold text-slate-400 mb-1">
-                <span>In Arms</span>
-                <span className="font-mono text-amber-300">
-                  {footCargo.length}/{MAX_FOOT_CARGO}
+              <div className="mb-0.5 flex items-baseline justify-between text-[9px] uppercase tracking-[0.14em] text-slate-400">
+                <span>Cargo</span>
+                <span className="font-mono tabular-nums text-slate-200">
+                  {vanCargo.length}/{MAX_VAN_CARGO}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-1">
-                {Array.from({ length: MAX_FOOT_CARGO }).map((_, i) => {
-                  const b = footCargo[i];
+              <div className="grid grid-cols-6 gap-1">
+                {Array.from({ length: MAX_VAN_CARGO }).map((_, i) => {
+                  const b = vanCargo[i];
                   return (
                     <div
                       key={i}
-                      className="h-2.5 rounded-sm border border-slate-700"
+                      className={`h-1.5 ${b ? '' : 'bg-slate-400/20'}`}
                       style={b ? { backgroundColor: CATEGORY_COLORS[b.category] } : undefined}
                     />
                   );
                 })}
               </div>
             </div>
-          )}
 
-          <div>
-            <div className="flex justify-between text-[9px] uppercase font-bold text-slate-400 mb-0.5">
-              <span>Stability</span>
-              <span className="font-mono">{hudMetrics.wobblePct}%</span>
-            </div>
-            <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
-              <div
-                className={`h-full transition-all duration-75 ${
-                  hudMetrics.wobblePct > 70 ? 'bg-rose-500' : hudMetrics.wobblePct > 35 ? 'bg-amber-400' : 'bg-emerald-400'
-                }`}
-                style={{ width: `${hudMetrics.wobblePct}%` }}
-              />
+            {mode === 'onFoot' && (
+              <div>
+                <div className="mb-0.5 flex items-baseline justify-between text-[9px] uppercase tracking-[0.14em] text-slate-400">
+                  <span>Arms</span>
+                  <span className="font-mono tabular-nums text-slate-200">
+                    {footCargo.length}/{MAX_FOOT_CARGO}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {Array.from({ length: MAX_FOOT_CARGO }).map((_, i) => {
+                    const b = footCargo[i];
+                    return (
+                      <div
+                        key={i}
+                        className={`h-1.5 ${b ? '' : 'bg-slate-400/20'}`}
+                        style={b ? { backgroundColor: CATEGORY_COLORS[b.category] } : undefined}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <div className="mb-0.5 flex items-baseline justify-between text-[9px] uppercase tracking-[0.14em] text-slate-400">
+                <span>Stability</span>
+                <span className="font-mono tabular-nums text-slate-300">{hudMetrics.wobblePct}%</span>
+              </div>
+              <div className="h-[2px] w-full bg-slate-400/20 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-75 ${
+                    hudMetrics.wobblePct > 70
+                      ? 'bg-rose-400'
+                      : hudMetrics.wobblePct > 35
+                        ? 'bg-amber-400'
+                        : 'bg-slate-200'
+                  }`}
+                  style={{ width: `${hudMetrics.wobblePct}%` }}
+                />
+              </div>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Radial SVG Tire Repair Progress Ring */}
+      {/* Minimal Floating Tire Repair Ring */}
       {hudMetrics.repairPct > 0 && (
-        <div className="fixed inset-0 z-20 flex items-center justify-center pointer-events-none">
-          <div className="rounded-full border border-amber-400/60 bg-slate-900/90 p-3 flex flex-col items-center justify-center backdrop-blur-md">
+        <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
+          <div className="relative flex items-center justify-center">
             <svg width="88" height="88" className="-rotate-90">
-              <circle cx="44" cy="44" r="36" stroke="rgba(148,163,184,0.25)" strokeWidth="8" fill="none" />
+              <circle cx="44" cy="44" r="36" stroke="rgba(226,232,240,0.2)" strokeWidth="4" fill="none" />
               <circle
                 cx="44"
                 cy="44"
                 r="36"
                 stroke="#f59e0b"
-                strokeWidth="8"
-                strokeLinecap="round"
+                strokeWidth="4"
                 fill="none"
                 strokeDasharray="226.2"
                 strokeDashoffset={repairDashOffset}
               />
             </svg>
-            <div className="absolute text-[10px] font-extrabold uppercase tracking-wider text-amber-300 text-center">
-              Patching
-              <br />
-              <span className="font-mono text-xs text-white">{hudMetrics.repairPct}%</span>
+            <div className="hud-text-shadow absolute text-center">
+              <div className="text-[9px] uppercase tracking-[0.14em] text-amber-300">Patching</div>
+              <div className="font-mono text-xs font-semibold tabular-nums text-white">
+                {hudMetrics.repairPct}%
+              </div>
             </div>
           </div>
         </div>
@@ -666,12 +724,13 @@ export function HUD({ layout }: { layout: WorldLayout }) {
 
       {/* Atomic Mid-Route Reroute Prompt */}
       {reroutePrompt && (
-        <div className="pointer-events-auto fixed inset-x-0 top-24 mx-auto max-w-md rounded-2xl border border-amber-400 bg-slate-900/95 p-4 shadow-2xl z-30">
-          <div className="text-xs font-bold uppercase tracking-wider text-amber-400">
-            Sudden Walk-In Donation · Atomic Reroute
+        <div className="pointer-events-auto hud-surface fixed inset-x-0 top-16 z-30 mx-auto max-w-md border-l-2 border-l-amber-400 p-4 shadow-2xl">
+          <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-400">
+            Shelter Full · Reroute
           </div>
-          <p className="mt-1 text-sm text-slate-200">
-            <strong>{reroutePrompt.fullShelterName}</strong> is now FULL! Reroute atomically via DynamoDB transaction:
+          <p className="mt-1 text-xs text-slate-200">
+            <strong className="text-white">{reroutePrompt.fullShelterName}</strong> reached capacity.
+            Redirect active delivery:
           </p>
           <div className="mt-3 flex gap-2">
             {shelters
@@ -679,10 +738,11 @@ export function HUD({ layout }: { layout: WorldLayout }) {
               .map((s) => (
                 <button
                   key={s.id}
+                  type="button"
                   onClick={() => void rerouteCarry(s.id)}
-                  className="flex-1 rounded-lg bg-amber-500 hover:bg-amber-400 py-2 text-xs font-bold text-slate-950"
+                  className="flex-1 rounded-[2px] bg-amber-400 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300 transition"
                 >
-                  Reroute → {s.name.split(' ')[0]}
+                  {s.name.split(' ')[0]}
                 </button>
               ))}
           </div>
@@ -691,40 +751,52 @@ export function HUD({ layout }: { layout: WorldLayout }) {
 
       {/* Shift Summary & Leaderboard Modal */}
       {meta.status === 'ended' && (
-        <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-900/95 p-6 shadow-2xl">
-            <div className="text-xs font-semibold uppercase tracking-widest text-sky-400">Shift Complete</div>
-            <h2 className="mt-1 text-2xl font-bold text-white">Winter Relief Summary</h2>
-            <div className="mt-4 grid grid-cols-3 gap-3 text-center">
-              <div className="rounded-xl bg-slate-800/80 p-3">
-                <div className="text-xs text-slate-400">Warmth Saved</div>
-                <div className="text-xl font-bold text-amber-400">{totalScore}</div>
+        <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#060b16]/75 p-4">
+          <div className="hud-surface w-full max-w-md p-6 shadow-2xl">
+            <div className="text-[10px] font-medium uppercase tracking-[0.16em] text-slate-400">
+              Shift Complete
+            </div>
+            <h2 className="mt-1 text-2xl font-semibold text-slate-50">Winter Relief Summary</h2>
+
+            <div className="mt-5 grid grid-cols-3 border-y border-slate-400/20 py-3.5 text-center">
+              <div>
+                <div className="text-[10px] uppercase tracking-[0.12em] text-slate-400">Warmth</div>
+                <div className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-amber-400">
+                  {totalScore}
+                </div>
               </div>
-              <div className="rounded-xl bg-slate-800/80 p-3">
-                <div className="text-xs text-slate-400">Deliveries</div>
-                <div className="text-xl font-bold text-sky-400">{totalDeliveries}</div>
+              <div className="border-x border-slate-400/20">
+                <div className="text-[10px] uppercase tracking-[0.12em] text-slate-400">Delivered</div>
+                <div className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-slate-50">
+                  {totalDeliveries}
+                </div>
               </div>
-              <div className="rounded-xl bg-slate-800/80 p-3">
-                <div className="text-xs text-slate-400">Conflicts Blocked</div>
-                <div className="text-xl font-bold text-emerald-400">{meta.conflictsAvoided}</div>
+              <div>
+                <div className="text-[10px] uppercase tracking-[0.12em] text-slate-400">Blocked</div>
+                <div className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-slate-200">
+                  {meta.conflictsAvoided}
+                </div>
               </div>
             </div>
 
             {leaderboard.length > 0 && (
               <div className="mt-4">
-                <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-                  Live Leaderboard
+                <div className="mb-1.5 text-[10px] uppercase tracking-[0.14em] text-slate-400">
+                  Leaderboard
                 </div>
-                <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                <div className="max-h-36 divide-y divide-slate-400/10 overflow-y-auto">
                   {leaderboard.slice(0, 5).map((entry, idx) => (
                     <div
                       key={`${entry.roomId}-${idx}`}
-                      className="flex items-center justify-between rounded-lg bg-slate-800/60 px-3 py-1.5 text-xs"
+                      className="flex items-center justify-between py-1.5 text-xs"
                     >
                       <span className="text-slate-200">
-                        #{idx + 1} {entry.teamName}
+                        <span className="mr-2 font-mono text-slate-500">#{idx + 1}</span>
+                        {entry.teamName}
                       </span>
-                      <span className="font-mono font-bold text-amber-400">{entry.score}</span>
+                      <span className="font-mono font-semibold tabular-nums text-amber-400">
+                        {entry.score}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -732,8 +804,9 @@ export function HUD({ layout }: { layout: WorldLayout }) {
             )}
 
             <button
+              type="button"
               onClick={resetToLobby}
-              className="mt-5 w-full rounded-lg bg-sky-500 hover:bg-sky-400 py-2.5 text-sm font-bold text-slate-950"
+              className="mt-5 w-full rounded-[2px] bg-slate-100 py-2.5 text-xs font-semibold text-slate-950 hover:bg-white transition"
             >
               Play Another Shift
             </button>

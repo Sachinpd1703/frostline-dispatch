@@ -36,6 +36,7 @@ Deadline: **Sunday, Dec 20, 2026 at 23:59 IST**
 - [x] Detailed & living Emergency Winter Shelter Campuses (`ShelterCampuses.tsx` + `shelterTextures.ts`, expanded `S3` diamond loop `32→44 u`, live delivered strapped crates in Drop-Off Bay, brazier/smoke/beacon, 12 stateful NPCs & minimap sync)
 - [x] Expanded `S1` Pine Ridge Sanctuary Campus (`ShelterS1Expansion.tsx`, `114×86 u`: Dormitory, Soup Kitchen/Dining Hall, Medical Tent, Barn, 2nd Fire Pit Courtyard, Water Tower, Fuel Tank, 6 extra stateful NPCs & minimap sync)
 - [x] All 497 town buildings upgraded to 18 4-sided variants (`buildingAtlas.ts` `1024×1024` `4×4` PBR atlas + `townBuildingPrototypes.ts` + `DistrictBuildings.tsx` net `22` draw calls), split `residential` archetype, world-baked fenced Residential gardens, Civic Square plaza borders, upgraded `C1` Clock Tower plaza courtyard & `MiniMapRadar.tsx` tints
+- [x] Minimal diegetic UI redesign (`index.css`, `HUD.tsx`, `MiniMapRadar.tsx` — removed glassmorphic capsule floods, consolidated top bar into inline timer/score + underline tabs + `Menu` popover, unified single-line role/Free Cam toolbars, bare typographic speedometer/cargo, borderless radar, and flat hairline modals)
 - [ ] Verify 60 FPS in browser & test two-tab race condition
 - [ ] Deploy backend to AWS & frontend to AWS Amplify Hosting
 - [ ] Record <3-min YouTube demo, update `README.md`, submit before midnight IST
