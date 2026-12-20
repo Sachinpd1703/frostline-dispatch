@@ -4,11 +4,23 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { useGameStore } from '../../store/gameStore';
-import type { BundleCategory } from '../../types/game';
-import { CATEGORY_COLORS, getTerrainHeight } from '../worldGen';
+import type { BundleCategory, Shelter } from '../../types/game';
+import { CATEGORY_COLORS, getTerrainHeight, SHELTER_PLAZAS } from '../worldGen';
 import { getHubTextures } from './hubTextures';
 import { getShelterTextures } from './shelterTextures';
 import { getVanTextures } from './vanTextures';
+
+const PREVIEW_SHELTERS: Shelter[] = SHELTER_PLAZAS.map((sp) => ({
+  id: sp.id,
+  name: sp.id === 'S1' ? 'S1 · Pine Ridge Shelter' : sp.id === 'S2' ? 'S2 · Civic East Shelter' : 'S3 · Society Courtyard',
+  x: sp.x,
+  z: sp.z,
+  needed: { blankets: 3, jackets: 2, coats: 2 },
+  filled: { blankets: 0, jackets: 0, coats: 0 },
+  reserved: { blankets: 0, jackets: 0, coats: 0 },
+  warmth: 80,
+  status: 'normal',
+}));
 
 interface ShelterGeos {
   concrete: THREE.BufferGeometry;
@@ -240,7 +252,8 @@ export function ShelterCampuses() {
   const vTex = useMemo(() => getVanTextures(), []);
   const geos = useMemo(() => getShelterGeos(), []);
 
-  const shelters = useGameStore((s) => s.shelters);
+  const rawShelters = useGameStore((s) => s.shelters);
+  const shelters = rawShelters.length > 0 ? rawShelters : PREVIEW_SHELTERS;
   const priorityId = useGameStore((s) => s.meta?.priorityShelterId);
 
   const slotRefs = useRef<Record<string, THREE.Group | null>>({});
