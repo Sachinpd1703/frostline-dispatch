@@ -1,230 +1,212 @@
-import { useFrame } from '@react-three/fiber';
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
-import { useGameStore } from '../../store/gameStore';
-import { CATEGORY_COLORS, NODES, type WorldLayout } from '../worldGen';
+import { getTerrainHeight, ROUNDABOUT_C1, type BuildingArchetype, type BuildingInstance, type WorldLayout } from '../worldGen';
+import { getBuildingAtlas } from './buildingAtlas';
+import { CollectionHubH0 } from './CollectionHubH0';
+import { ShelterCampuses } from './ShelterCampuses';
+import { ShelterS1Expansion } from './ShelterS1Expansion';
+import { BUILDING_VARIANT_MAP, buildClockTowerPlaza, buildTownYardGeometry } from './townBuildingPrototypes';
 
 const _dummy = new THREE.Object3D();
-const _color = new THREE.Color();
 
-export function DistrictBuildings({ layout }: { layout: WorldLayout }) {
-  const bodiesRef = useRef<THREE.InstancedMesh>(null);
-  const roofsRef = useRef<THREE.InstancedMesh>(null);
+const VARIANT_SLOTS: Array<{ arch: BuildingArchetype; variant: 0 | 1 | 2; key: string }> = [
+  { arch: 'woodsman', variant: 0, key: 'woodsman-0' },
+  { arch: 'woodsman', variant: 1, key: 'woodsman-1' },
+  { arch: 'woodsman', variant: 2, key: 'woodsman-2' },
+  { arch: 'alpine', variant: 0, key: 'alpine-0' },
+  { arch: 'alpine', variant: 1, key: 'alpine-1' },
+  { arch: 'alpine', variant: 2, key: 'alpine-2' },
+  { arch: 'shop', variant: 0, key: 'shop-0' },
+  { arch: 'shop', variant: 1, key: 'shop-1' },
+  { arch: 'shop', variant: 2, key: 'shop-2' },
+  { arch: 'civic', variant: 0, key: 'civic-0' },
+  { arch: 'civic', variant: 1, key: 'civic-1' },
+  { arch: 'civic', variant: 2, key: 'civic-2' },
+  { arch: 'residential', variant: 0, key: 'residential-0' },
+  { arch: 'residential', variant: 1, key: 'residential-1' },
+  { arch: 'residential', variant: 2, key: 'residential-2' },
+  { arch: 'industrial', variant: 0, key: 'industrial-0' },
+  { arch: 'industrial', variant: 1, key: 'industrial-1' },
+  { arch: 'industrial', variant: 2, key: 'industrial-2' },
+];
 
-  const windowItems = useMemo(() => layout.buildings.filter((b) => b.hasWindow), [layout.buildings]);
-  const awningItems = useMemo(() => layout.buildings.filter((b) => b.awningColor !== null), [layout.buildings]);
-  const winRef = useRef<THREE.InstancedMesh>(null);
-  const awnRef = useRef<THREE.InstancedMesh>(null);
+let cachedGlowTex: THREE.CanvasTexture | null = null;
+function getWarmGlowDecalTex(): THREE.CanvasTexture {
+  if (cachedGlowTex) return cachedGlowTex;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  g.addColorStop(0.0, 'rgba(255, 204, 102, 0.56)');
+  g.addColorStop(0.45, 'rgba(255, 168, 56, 0.24)');
+  g.addColorStop(1.0, 'rgba(255, 140, 24, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  cachedGlowTex = t;
+  return t;
+}
+
+function VariantInstancedGroup({
+  arch,
+  variant,
+  items,
+  material,
+}: {
+  arch: BuildingArchetype;
+  variant: 0 | 1 | 2;
+  items: BuildingInstance[];
+  material: THREE.MeshStandardMaterial;
+}) {
+  const meshRef = useRef<THREE.InstancedMesh>(null);
+  const proto = BUILDING_VARIANT_MAP[arch][variant];
 
   useLayoutEffect(() => {
-    layout.buildings.forEach((b, i) => {
-      _dummy.position.set(b.x, b.h / 2, b.z);
+    const mesh = meshRef.current;
+    if (!mesh) return;
+    for (let i = 0; i < items.length; i++) {
+      const b = items[i];
+      const gy = getTerrainHeight(b.x, b.z);
+      _dummy.rotation.set(0, b.rotY, 0);
+      _dummy.position.set(b.x, gy, b.z);
       _dummy.scale.set(b.w, b.h, b.d);
-      _dummy.rotation.set(0, 0, 0);
       _dummy.updateMatrix();
-      bodiesRef.current?.setMatrixAt(i, _dummy.matrix);
-      _color.set(b.color);
-      bodiesRef.current?.setColorAt(i, _color);
-
-      _dummy.position.set(b.x, b.h + 0.35, b.z);
-      _dummy.scale.set(b.w + 0.8, 0.7, b.d + 0.8);
-      _dummy.updateMatrix();
-      roofsRef.current?.setMatrixAt(i, _dummy.matrix);
-    });
-    if (bodiesRef.current) {
-      bodiesRef.current.instanceMatrix.needsUpdate = true;
-      if (bodiesRef.current.instanceColor) bodiesRef.current.instanceColor.needsUpdate = true;
+      mesh.setMatrixAt(i, _dummy.matrix);
     }
-    if (roofsRef.current) roofsRef.current.instanceMatrix.needsUpdate = true;
+    mesh.instanceMatrix.needsUpdate = true;
+  }, [items]);
 
-    windowItems.forEach((b, i) => {
-      _dummy.position.set(b.x, Math.min(b.h - 2, 4.2), b.z);
-      _dummy.scale.set(b.w * 0.68, 1.0, b.d + 0.25);
-      _dummy.rotation.set(0, 0, 0);
-      _dummy.updateMatrix();
-      winRef.current?.setMatrixAt(i, _dummy.matrix);
-    });
-    if (winRef.current) winRef.current.instanceMatrix.needsUpdate = true;
+  if (items.length === 0) return null;
+  return (
+    <instancedMesh
+      ref={meshRef}
+      args={[proto.geometry, material, items.length]}
+      castShadow
+      receiveShadow
+      frustumCulled={false}
+    />
+  );
+}
 
-    awningItems.forEach((b, i) => {
-      _dummy.position.set(b.x, 3.0, b.z + b.d / 2 + 1.0);
-      _dummy.scale.set(b.w * 0.8, 0.5, 2.2);
-      _dummy.rotation.set(0, 0, 0);
-      _dummy.updateMatrix();
-      awnRef.current?.setMatrixAt(i, _dummy.matrix);
-      _color.set(b.awningColor!);
-      awnRef.current?.setColorAt(i, _color);
-    });
-    if (awnRef.current) {
-      awnRef.current.instanceMatrix.needsUpdate = true;
-      if (awnRef.current.instanceColor) awnRef.current.instanceColor.needsUpdate = true;
+export function DistrictBuildings({ layout }: { layout: WorldLayout }) {
+  const atlas = useMemo(() => getBuildingAtlas(), []);
+  const glowTex = useMemo(() => getWarmGlowDecalTex(), []);
+  const c1Plaza = useMemo(() => buildClockTowerPlaza(), []);
+  const yardGeo = useMemo(() => buildTownYardGeometry(layout.buildings), [layout.buildings]);
+
+  const buckets = useMemo(() => {
+    const map = new Map<string, BuildingInstance[]>();
+    for (const s of VARIANT_SLOTS) map.set(s.key, []);
+    for (const b of layout.buildings) {
+      map.get(`${b.archetype}-${b.variant}`)?.push(b);
     }
-  }, [layout.buildings, windowItems, awningItems]);
+    return map;
+  }, [layout.buildings]);
+
+  const c1Y = getTerrainHeight(ROUNDABOUT_C1.x, ROUNDABOUT_C1.z);
+
+  const glowEntries = useMemo(() => {
+    const list: Array<{ x: number; y: number; z: number; r: number }> = [];
+    for (const b of layout.buildings) {
+      const proto = BUILDING_VARIANT_MAP[b.archetype][b.variant];
+      const sinR = Math.sin(b.rotY);
+      const cosR = Math.cos(b.rotY);
+      const gy = getTerrainHeight(b.x, b.z);
+      for (const g of proto.glows) {
+        const lx = g.lx * b.w;
+        const lz = g.lz * b.d;
+        const wx = b.x + lx * cosR + lz * sinR;
+        const wz = b.z - lx * sinR + lz * cosR;
+        list.push({ x: wx, y: Math.max(gy, getTerrainHeight(wx, wz)) + 0.14, z: wz, r: g.r });
+      }
+    }
+    for (const g of c1Plaza.glowOffsets) {
+      list.push({ x: ROUNDABOUT_C1.x + g.x, y: c1Y + 1.05, z: ROUNDABOUT_C1.z + g.z, r: g.r });
+    }
+    return list;
+  }, [layout.buildings, c1Plaza.glowOffsets, c1Y]);
+
+  const foundationRef = useRef<THREE.InstancedMesh>(null);
+  const glowRef = useRef<THREE.InstancedMesh>(null);
+
+  useLayoutEffect(() => {
+    const fMesh = foundationRef.current;
+    if (fMesh) {
+      for (let i = 0; i < layout.buildings.length; i++) {
+        const b = layout.buildings[i];
+        const gy = getTerrainHeight(b.x, b.z);
+        _dummy.rotation.set(0, b.rotY, 0);
+        _dummy.position.set(b.x, gy - 4.35, b.z);
+        _dummy.scale.set(b.w + 0.25, 8.9, b.d + 0.25);
+        _dummy.updateMatrix();
+        fMesh.setMatrixAt(i, _dummy.matrix);
+      }
+      fMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    const gMesh = glowRef.current;
+    if (gMesh) {
+      for (let i = 0; i < glowEntries.length; i++) {
+        const g = glowEntries[i];
+        _dummy.rotation.set(-Math.PI / 2, 0, 0);
+        _dummy.position.set(g.x, g.y, g.z);
+        _dummy.scale.set(g.r * 2, g.r * 2, 1);
+        _dummy.updateMatrix();
+        gMesh.setMatrixAt(i, _dummy.matrix);
+      }
+      gMesh.instanceMatrix.needsUpdate = true;
+    }
+  }, [layout.buildings, glowEntries]);
 
   return (
     <group>
-      {/* Instanced District Buildings (1 draw call for ~96 buildings) */}
+      {/* 1. Consolidated stone basement foundation skirts (1 draw call -> zero floating corners on slopes!) */}
       {layout.buildings.length > 0 && (
-        <group>
-          <instancedMesh ref={bodiesRef} args={[undefined, undefined, layout.buildings.length]} castShadow receiveShadow frustumCulled={false}>
-            <boxGeometry args={[1, 1, 1]} />
-            <meshLambertMaterial flatShading />
-          </instancedMesh>
-          <instancedMesh ref={roofsRef} args={[undefined, undefined, layout.buildings.length]} frustumCulled={false}>
-            <boxGeometry args={[1, 1, 1]} />
-            <meshLambertMaterial color="#e2e8f0" flatShading />
-          </instancedMesh>
-        </group>
-      )}
-      {windowItems.length > 0 && (
-        <instancedMesh ref={winRef} args={[undefined, undefined, windowItems.length]} frustumCulled={false}>
+        <instancedMesh ref={foundationRef} args={[undefined, undefined, layout.buildings.length]} receiveShadow frustumCulled={false}>
           <boxGeometry args={[1, 1, 1]} />
-          <meshBasicMaterial color="#fde68a" />
-        </instancedMesh>
-      )}
-      {awningItems.length > 0 && (
-        <instancedMesh ref={awnRef} args={[undefined, undefined, awningItems.length]} frustumCulled={false}>
-          <boxGeometry args={[1, 1, 1]} />
-          <meshBasicMaterial />
+          <meshLambertMaterial color="#3c4858" />
         </instancedMesh>
       )}
 
-      {/* Civic Square Clock Tower Landmark (C1) */}
-      <group position={[NODES.C1.x + 18, 0, NODES.C1.z + 18]}>
-        <mesh position={[0, 11, 0]} castShadow>
-          <boxGeometry args={[6.5, 22, 6.5]} />
-          <meshLambertMaterial color="#334155" flatShading />
-        </mesh>
-        <mesh position={[0, 26, 0]} rotation={[0, Math.PI / 4, 0]}>
-          <coneGeometry args={[5.2, 8, 4]} />
-          <meshStandardMaterial color="#0ea5e9" emissive="#0284c7" emissiveIntensity={0.45} flatShading />
-        </mesh>
-        <mesh position={[0, 17.5, 0]}>
-          <boxGeometry args={[3.8, 3.8, 6.7]} />
-          <meshBasicMaterial color="#fde68a" />
-        </mesh>
-      </group>
+      {/* 2. All 18 detailed 4-sided architectural variants sharing 1 PBR Texture Atlas! */}
+      {VARIANT_SLOTS.map((slot) => (
+        <VariantInstancedGroup
+          key={slot.key}
+          arch={slot.arch}
+          variant={slot.variant}
+          items={buckets.get(slot.key) ?? []}
+          material={atlas.material}
+        />
+      ))}
 
+      {/* 3. World-baked Residential fenced gardens & Civic Square plaza borders (1 draw call on shared atlas!) */}
+      {yardGeo.getAttribute('position') && (
+        <mesh geometry={yardGeo} material={atlas.material} receiveShadow />
+      )}
+
+      {/* 4. Shared warm porch/portico/storefront ground glow decals (1 draw call, zero real lights!) */}
+      {glowEntries.length > 0 && (
+        <instancedMesh ref={glowRef} args={[undefined, undefined, glowEntries.length]} frustumCulled={false}>
+          <planeGeometry args={[1, 1]} />
+          <meshBasicMaterial map={glowTex} transparent depthWrite={false} opacity={0.72} />
+        </instancedMesh>
+      )}
+
+      {/* 5. Upgraded C1 Clock Tower Plaza Courtyard (1 merged atlas draw call!) */}
+      <mesh
+        position={[ROUNDABOUT_C1.x, c1Y, ROUNDABOUT_C1.z]}
+        geometry={c1Plaza.geometry}
+        material={atlas.material}
+        castShadow
+        receiveShadow
+      />
+
+      {/* Preserved Handcrafted District Campuses */}
       <CollectionHubH0 />
-      <SheltersGroup />
-    </group>
-  );
-}
-
-function CollectionHubH0() {
-  const bundles = useGameStore((s) => s.bundles);
-  const highlightedBundleId = useGameStore((s) => s.highlightedBundleId);
-  const beaconRef = useRef<THREE.Mesh>(null);
-  const readyBundles = bundles.filter((b) => b.status === 'ready').slice(0, 10);
-
-  useFrame((state) => {
-    if (beaconRef.current) beaconRef.current.rotation.y = state.clock.elapsedTime * 1.6;
-  });
-
-  return (
-    <group position={[NODES.H0.x, 0, NODES.H0.z]}>
-      <mesh position={[-18, 4.75, 12]} castShadow receiveShadow>
-        <boxGeometry args={[24, 9.5, 16]} />
-        <meshLambertMaterial color="#1e3a5f" flatShading />
-      </mesh>
-      <mesh position={[-18, 9.9, 12]}>
-        <boxGeometry args={[25.5, 1.0, 17.5]} />
-        <meshLambertMaterial color="#e2e8f0" flatShading />
-      </mesh>
-      <mesh position={[0, 0.2, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-        <ringGeometry args={[8.5, 9.8, 36]} />
-        <meshBasicMaterial color="#22d3ee" side={THREE.DoubleSide} />
-      </mesh>
-      <mesh ref={beaconRef} position={[-18, 16, 12]}>
-        <octahedronGeometry args={[1.6, 0]} />
-        <meshBasicMaterial color="#22d3ee" />
-      </mesh>
-      {/* 10 Physical Donation Crates on Dock */}
-      {readyBundles.map((b, i) => {
-        const isHighlighted = b.id === highlightedBundleId;
-        return (
-          <mesh key={b.id} position={[-6 + (i % 5) * 2.6, 0.65, -7 + Math.floor(i / 5) * 2.6]} castShadow>
-            <boxGeometry args={[1.5, 1.1, 1.5]} />
-            <meshStandardMaterial
-              color={CATEGORY_COLORS[b.category]}
-              emissive={isHighlighted ? '#ffffff' : CATEGORY_COLORS[b.category]}
-              emissiveIntensity={isHighlighted ? 0.85 : 0.35}
-            />
-          </mesh>
-        );
-      })}
-    </group>
-  );
-}
-
-function SheltersGroup() {
-  const shelters = useGameStore((s) => s.shelters);
-  const priorityId = useGameStore((s) => s.meta?.priorityShelterId);
-  const slotRefs = useRef<Record<string, THREE.Group | null>>({});
-
-  useFrame((state) => {
-    const t = state.clock.elapsedTime;
-    for (const s of shelters) {
-      const g = slotRefs.current[s.id];
-      if (g) g.rotation.y = t * 1.2;
-    }
-  });
-
-  return (
-    <group>
-      {shelters.map((s) => {
-        const urgent = s.status === 'critical' || s.warmth < 35 || priorityId === s.id;
-        const ringColor = s.status === 'full' ? '#22c55e' : urgent ? '#f43f5e' : '#f59e0b';
-        const categories = ['blankets', 'jackets', 'coats'] as const;
-
-        return (
-          <group key={s.id} position={[s.x, 0, s.z]}>
-            <mesh position={[0, 3.4, 0]} castShadow receiveShadow>
-              <boxGeometry args={[13, 6.8, 11]} />
-              <meshLambertMaterial color="#7c5338" flatShading />
-            </mesh>
-            <mesh position={[0, 9.0, 0]} rotation={[0, Math.PI / 4, 0]} scale={[1.15, 1, 1]} castShadow>
-              <coneGeometry args={[10.5, 4.8, 4]} />
-              <meshLambertMaterial color="#e2e8f0" flatShading />
-            </mesh>
-            <mesh position={[0, 2.1, 5.58]}>
-              <boxGeometry args={[3.2, 4.2, 0.25]} />
-              <meshBasicMaterial color={s.status === 'full' ? '#86efac' : '#fde68a'} />
-            </mesh>
-            <mesh position={[0, 0.2, 9.5]} rotation={[-Math.PI / 2, 0, 0]}>
-              <ringGeometry args={[8.5, 9.8, 36]} />
-              <meshBasicMaterial color={ringColor} side={THREE.DoubleSide} />
-            </mesh>
-
-            {/* Floating 3D Demand Slots above roof */}
-            <group
-              ref={(el) => {
-                slotRefs.current[s.id] = el;
-              }}
-              position={[0, 14.5, 0]}
-            >
-              {categories.map((cat, cIdx) => {
-                const needed = s.needed[cat];
-                const filled = s.filled[cat];
-                return Array.from({ length: needed }).map((_, slotIdx) => {
-                  const isFilled = slotIdx < filled;
-                  return (
-                    <mesh key={`${cat}-${slotIdx}`} position={[-2.8 + slotIdx * 1.6, cIdx * 1.6, 0]}>
-                      <boxGeometry args={[1.1, 1.1, 1.1]} />
-                      <meshBasicMaterial
-                        color={CATEGORY_COLORS[cat]}
-                        transparent
-                        opacity={isFilled ? 1 : 0.3}
-                        wireframe={!isFilled}
-                      />
-                    </mesh>
-                  );
-                });
-              })}
-            </group>
-          </group>
-        );
-      })}
+      <ShelterCampuses />
+      <ShelterS1Expansion />
     </group>
   );
 }

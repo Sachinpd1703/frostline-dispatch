@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { apiClient } from '../api/client';
 import { sfx } from '../audio/sfx';
-import { liveSim, resetLiveSim } from '../scene/liveSim';
+import { getH0DockPadCategoryAt, isNearVanCabEntry, isNearVanRear, liveSim, resetLiveSim } from '../scene/liveSim';
 import { NODES } from '../scene/worldGen';
 import type { Bundle, BundleCategory, LeaderboardEntry, RoleId, RoomMeta, RoomSnapshot, Shelter } from '../types/game';
 
@@ -20,6 +20,7 @@ export interface HudMetrics {
   district: string;
   repairPct: number;
   actionPrompt: string;
+  freeCamReadout: string;
 }
 
 interface GameState {
@@ -30,6 +31,10 @@ interface GameState {
   role: RoleId;
   mode: 'driving' | 'onFoot';
   autoDrive: boolean;
+  freeCam: boolean;
+  freeCamFog: boolean;
+  mapExpanded: boolean;
+  customWaypoint: { x: number; z: number; label: string } | null;
 
   vanCargo: Bundle[];
   footCargo: Bundle[];
@@ -48,10 +53,19 @@ interface GameState {
   toasts: ToastMessage[];
   muted: boolean;
   packingCooldown: boolean;
+  autoStockActive: boolean;
   hudMetrics: HudMetrics;
 
   setRole: (role: RoleId) => void;
   setAutoDrive: (enabled: boolean) => void;
+  setFreeCam: (enabled: boolean) => void;
+  toggleFreeCam: () => void;
+  toggleFreeCamFog: () => void;
+  teleportFreeCam: (x: number, y: number, z: number, yaw?: number, pitch?: number) => void;
+  toggleMapExpanded: () => void;
+  setMapExpanded: (expanded: boolean) => void;
+  setCustomWaypoint: (wp: { x: number; z: number; label: string } | null) => void;
+  clearCustomWaypoint: () => void;
   toggleMute: () => void;
   pushToast: (text: string, kind?: ToastMessage['kind']) => void;
   setHudMetrics: (partial: Partial<HudMetrics>) => void;
@@ -80,6 +94,10 @@ interface GameState {
 }
 
 const DEFAULT_PLAYER_ID = `p-${Math.random().toString(36).slice(2, 7)}`;
+let lastSoloAutoPackAt = 0;
+let soloPackIndex = 0;
+let soloPackInFlight = false;
+const AUTO_PACK_CATS: BundleCategory[] = ['blankets', 'jackets', 'coats'];
 
 export const useGameStore = create<GameState>((set, get) => ({
   seed: 'WINTER-2026',
@@ -89,6 +107,10 @@ export const useGameStore = create<GameState>((set, get) => ({
   role: 2,
   mode: 'driving',
   autoDrive: false,
+  freeCam: false,
+  freeCamFog: true,
+  mapExpanded: false,
+  customWaypoint: null,
 
   vanCargo: [],
   footCargo: [],
@@ -107,19 +129,45 @@ export const useGameStore = create<GameState>((set, get) => ({
   toasts: [],
   muted: false,
   packingCooldown: false,
+  autoStockActive: false,
   hudMetrics: {
     speedMph: 0,
     wobblePct: 0,
     district: 'Industrial Hub',
     repairPct: 0,
     actionPrompt: '',
+    freeCamReadout: '',
   },
 
-  setRole: (role) => set({ role }),
-  setAutoDrive: (autoDrive) => {
+  setRole: (role) => set({ role, freeCam: false }),
+  setAutoDrive: (_enabled) => {
+    // Temporarily disabled (code retained in VehicleController.tsx)
     liveSim.autoDriveWaypointIdx = 0;
-    set({ autoDrive });
+    set({ autoDrive: false });
   },
+  setFreeCam: (freeCam) => {
+    if (freeCam) liveSim.freeCamNeedsInit = true;
+    set({ freeCam });
+  },
+  toggleFreeCam: () => {
+    const next = !get().freeCam;
+    if (next) liveSim.freeCamNeedsInit = true;
+    set({ freeCam: next });
+  },
+  toggleFreeCamFog: () => set((s) => ({ freeCamFog: !s.freeCamFog })),
+  teleportFreeCam: (x, y, z, yaw = 0, pitch = -0.45) => {
+    liveSim.freeCamX = x;
+    liveSim.freeCamY = y;
+    liveSim.freeCamZ = z;
+    liveSim.freeCamYaw = yaw;
+    liveSim.freeCamPitch = pitch;
+    liveSim.freeCamNeedsInit = false;
+    if (!get().freeCam) set({ freeCam: true });
+  },
+  toggleMapExpanded: () => set((s) => ({ mapExpanded: !s.mapExpanded })),
+  setMapExpanded: (mapExpanded) => set({ mapExpanded }),
+  setCustomWaypoint: (customWaypoint) => set({ customWaypoint }),
+  clearCustomWaypoint: () => set({ customWaypoint: null }),
   toggleMute: () => {
     const next = !get().muted;
     sfx.muted = next;
@@ -245,6 +293,40 @@ export const useGameStore = create<GameState>((set, get) => ({
         players: snap.players,
         reroutePrompt: nextReroute,
       });
+
+      // Solo Auto-Fill: trigger when players <= 1 & ready < 3, keep packing every 4s (2.5s Cold Wave) up to 6!
+      const isSolo = snap.players.length <= 1;
+      const readyCount = snap.bundles.filter((b) => b.status === 'ready').length;
+      const cooldownMs = snap.meta.coldWaveActive ? 2500 : 4000;
+      const currentlyStocking = get().autoStockActive;
+      const nextStocking =
+        isSolo && snap.meta.status === 'active' && (readyCount < 3 || (currentlyStocking && readyCount < 6));
+      if (currentlyStocking !== nextStocking) {
+        set({ autoStockActive: nextStocking });
+      }
+      if (nextStocking && !soloPackInFlight && Date.now() - lastSoloAutoPackAt >= cooldownMs) {
+        soloPackInFlight = true;
+        lastSoloAutoPackAt = Date.now();
+        const cat = AUTO_PACK_CATS[soloPackIndex++ % AUTO_PACK_CATS.length];
+        const urgentShelter =
+          snap.shelters
+            .filter((s) => s.status !== 'full')
+            .sort((a, b) => a.warmth - b.warmth)[0]?.id ||
+          snap.meta.priorityShelterId ||
+          'shelter-a';
+        void apiClient
+          .packBundle(roomId, cat, urgentShelter)
+          .then(async () => {
+            get().pushToast(`Auto-Stocking (Solo): +1 ${cat} ready at H0!`, 'info');
+            await get().pollRoom();
+          })
+          .catch(() => {
+            // Silent retry next poll tick
+          })
+          .finally(() => {
+            soloPackInFlight = false;
+          });
+      }
     } catch {
       // Transient poll errors ignored so 60 FPS loop stays uninterrupted
     }
@@ -278,29 +360,43 @@ export const useGameStore = create<GameState>((set, get) => ({
       return false;
     }
 
-    const res = await apiClient.claimBundle(roomId, bundleId, playerId);
-    if (res.ok && res.bundle) {
-      sfx.claim();
-      if (intoTarget === 'van') {
-        set((s) => ({ vanCargo: [...s.vanCargo, res.bundle!], highlightedBundleId: null }));
-      } else {
-        set((s) => ({ footCargo: [...s.footCargo, res.bundle!], highlightedBundleId: null }));
+    try {
+      const res = await apiClient.claimBundle(roomId, bundleId, playerId);
+      if (res.ok && res.bundle) {
+        sfx.claim();
+        if (intoTarget === 'van') {
+          const nextCount = get().vanCargo.length + 1;
+          set((s) => ({ vanCargo: [...s.vanCargo, res.bundle!], highlightedBundleId: null }));
+          get().pushToast(
+            `Loaded ${res.bundle.category} into Van (${nextCount}/${MAX_VAN_CARGO}) → ${res.bundle.targetShelterId.toUpperCase()}`,
+            'success'
+          );
+        } else {
+          set((s) => ({ footCargo: [...s.footCargo, res.bundle!], highlightedBundleId: null }));
+          get().pushToast(`Claimed ${res.bundle.category}! Target: ${res.bundle.targetShelterId.toUpperCase()}`, 'success');
+        }
+        void get().pollRoom();
+        return true;
       }
-      get().pushToast(`Claimed ${res.bundle.category}! Target: ${res.bundle.targetShelterId.toUpperCase()}`, 'success');
-      void get().pollRoom();
-      return true;
-    }
 
-    if (res.conflict) {
-      sfx.conflict();
-      set({ highlightedBundleId: res.conflict.nearestReadyBundleId });
-      get().pushToast(
-        `Already claimed by ${res.conflict.claimedBy}! Nearest bundle highlighted.`,
-        'error'
-      );
-      void get().pollRoom();
+      if (res.conflict) {
+        sfx.conflict();
+        set({ highlightedBundleId: res.conflict.nearestReadyBundleId });
+        get().pushToast(
+          `Already claimed by ${res.conflict.claimedBy}! Nearest bundle highlighted.`,
+          'error'
+        );
+        void get().pollRoom();
+        return false;
+      }
+
+      get().pushToast('Could not claim bundle — try again.', 'warn');
+      return false;
+    } catch (err) {
+      console.error('claimBundle failed:', err);
+      get().pushToast('Supply claim failed — check connection & retry.', 'error');
+      return false;
     }
-    return false;
   },
 
   deliverAtShelter: async (shelterId, source = 'van') => {
@@ -360,7 +456,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     sfx.claim();
     set({
       reroutePrompt: null,
-      autoDrive: true,
+      autoDrive: false,
       vanCargo: vanCargo.map((b) =>
         b.id === reroutePrompt.bundleId ? { ...b, targetShelterId: newShelterId } : b
       ),
@@ -429,13 +525,16 @@ export const useGameStore = create<GameState>((set, get) => ({
     sfx.unlock();
 
     if (state.mode === 'driving') {
-      // Exit van on foot
+      // Exit van on foot — preserve exact world camera yaw so camera never whips!
       liveSim.vanSpeed = 0;
       liveSim.walkerX = liveSim.vanX - Math.cos(liveSim.vanAngle) * 2.8;
       liveSim.walkerZ = liveSim.vanZ + Math.sin(liveSim.vanAngle) * 2.8;
       liveSim.walkerAngle = liveSim.vanAngle;
+      liveSim.walkerVx = 0;
+      liveSim.walkerVz = 0;
+      liveSim.volCamYawOffset = liveSim.vanAngle + liveSim.volCamYawOffset;
       set({ mode: 'onFoot', autoDrive: false });
-      get().pushToast('On foot — load crates at H0, deliver, or patch flat tires!', 'info');
+      get().pushToast('On foot — WASD walks where camera looks (Shift to sprint)!', 'info');
       return;
     }
 
@@ -454,15 +553,63 @@ export const useGameStore = create<GameState>((set, get) => ({
       }
     }
 
-    // ON FOOT 2) H0 Dock pickup -> calls DynamoDB ConditionExpression claimBundle!
-    const distHub = Math.hypot(liveSim.walkerX - NODES.H0.x, liveSim.walkerZ - NODES.H0.z);
-    if (distHub < 14 && state.footCargo.length < MAX_FOOT_CARGO) {
-      const ready = state.bundles.find((b) => b.status === 'ready');
-      if (ready) {
-        await get().claimBundle(ready.id, 'foot');
+    // ON FOOT 1.5) Physical pickup directly from the 3 color-coded H0 Loading Dock staging pads
+    const dockCat = getH0DockPadCategoryAt(liveSim.walkerX, liveSim.walkerZ);
+    if (dockCat) {
+      if (state.footCargo.length >= MAX_FOOT_CARGO) {
+        get().pushToast(`Arms full (${MAX_FOOT_CARGO}/${MAX_FOOT_CARGO}) — load into rear of van!`, 'warn');
         return;
       }
-      get().pushToast('No ready bundles at H0 — press [1] to pack more!', 'warn');
+      const match =
+        state.bundles.find((b) => b.status === 'ready' && b.category === dockCat) ||
+        state.bundles.find((b) => b.status === 'ready');
+      if (match) {
+        await get().claimBundle(match.id, 'foot');
+        return;
+      }
+      get().pushToast('No ready bundles on the dock — press [1] to pack more!', 'warn');
+      return;
+    }
+
+    // ON FOOT 2) Van rear cargo bay: Load foot cargo, Claim H0 supply into van, or Take bundle out
+    const distVanHub = Math.hypot(liveSim.vanX - NODES.H0.x, liveSim.vanZ - NODES.H0.z);
+    const distWalkHub = Math.hypot(liveSim.walkerX - NODES.H0.x, liveSim.walkerZ - NODES.H0.z);
+    const nearH0 = distVanHub < 32 || distWalkHub < 26;
+
+    if (isNearVanRear(liveSim.walkerX, liveSim.walkerZ)) {
+      if (state.footCargo.length > 0 && state.vanCargo.length < MAX_VAN_CARGO) {
+        const moved = state.footCargo[state.footCargo.length - 1];
+        sfx.chime(587.33);
+        set((s) => ({
+          footCargo: s.footCargo.slice(0, -1),
+          vanCargo: [...s.vanCargo, moved],
+        }));
+        get().pushToast('Loaded bundle into van cargo bay!', 'success');
+        return;
+      }
+      if (nearH0) {
+        if (state.vanCargo.length >= MAX_VAN_CARGO) {
+          get().pushToast(`Van full (${MAX_VAN_CARGO}/${MAX_VAN_CARGO}) — drive to a shelter!`, 'warn');
+          return;
+        }
+        const ready = state.bundles.find((b) => b.status === 'ready');
+        if (ready) {
+          await get().claimBundle(ready.id, 'van');
+          return;
+        }
+        get().pushToast('No ready bundles at H0 — press [1] to pack more!', 'warn');
+        return;
+      }
+      if (state.footCargo.length === 0 && state.vanCargo.length > 0) {
+        const taken = state.vanCargo[state.vanCargo.length - 1];
+        sfx.chime(493.88);
+        set((s) => ({
+          vanCargo: s.vanCargo.slice(0, -1),
+          footCargo: [...s.footCargo, taken],
+        }));
+        get().pushToast('Grabbed bundle from van.', 'info');
+        return;
+      }
       return;
     }
 
@@ -477,34 +624,11 @@ export const useGameStore = create<GameState>((set, get) => ({
       }
     }
 
-    // ON FOOT 4) Van rear load/unload
-    const rearX = liveSim.vanX + Math.sin(liveSim.vanAngle) * 2.8;
-    const rearZ = liveSim.vanZ + Math.cos(liveSim.vanAngle) * 2.8;
-    if (Math.hypot(liveSim.walkerX - rearX, liveSim.walkerZ - rearZ) < 4.2) {
-      if (state.footCargo.length > 0 && state.vanCargo.length < MAX_VAN_CARGO) {
-        const moved = state.footCargo[state.footCargo.length - 1];
-        sfx.chime(587.33);
-        set((s) => ({
-          footCargo: s.footCargo.slice(0, -1),
-          vanCargo: [...s.vanCargo, moved],
-        }));
-        get().pushToast('Loaded bundle onto van rack!', 'success');
-        return;
-      }
-      if (state.footCargo.length === 0 && state.vanCargo.length > 0) {
-        const taken = state.vanCargo[state.vanCargo.length - 1];
-        sfx.chime(493.88);
-        set((s) => ({
-          vanCargo: s.vanCargo.slice(0, -1),
-          footCargo: [...s.footCargo, taken],
-        }));
-        get().pushToast('Grabbed bundle from van.', 'info');
-        return;
-      }
-    }
-
-    // ON FOOT 5) Enter Van
-    if (Math.hypot(liveSim.walkerX - liveSim.vanX, liveSim.walkerZ - liveSim.vanZ) < 6.0) {
+    // ON FOOT 4) Enter Van — strictly from front cab doors (both sides) or front bumper
+    if (isNearVanCabEntry(liveSim.walkerX, liveSim.walkerZ)) {
+      liveSim.volCamYawOffset = liveSim.volCamYawOffset - liveSim.vanAngle;
+      liveSim.walkerVx = 0;
+      liveSim.walkerVz = 0;
       // Auto-transfer foot cargo into van if space available for smooth UX
       if (state.footCargo.length > 0 && state.vanCargo.length + state.footCargo.length <= MAX_VAN_CARGO) {
         set((s) => ({
@@ -512,11 +636,17 @@ export const useGameStore = create<GameState>((set, get) => ({
           vanCargo: [...s.vanCargo, ...s.footCargo],
           footCargo: [],
         }));
-        get().pushToast('Entered van (bundles loaded to roof rack)!', 'info');
+        get().pushToast('Entered van (bundles loaded into cargo bay)!', 'info');
       } else {
         set({ mode: 'driving' });
         get().pushToast('Back in the van!', 'info');
       }
+      return;
+    }
+
+    // ON FOOT 5) Helpful hint if near H0 away from the back of the van
+    if (distWalkHub < 16 && state.bundles.some((b) => b.status === 'ready')) {
+      get().pushToast('Stand just behind the van cargo doors to claim supply!', 'warn');
     }
   },
 

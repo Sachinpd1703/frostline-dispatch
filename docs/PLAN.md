@@ -24,6 +24,18 @@ Deadline: **Sunday, Dec 20, 2026 at 23:59 IST**
 ## Phase 4: Verification, Polish & Deployment
 - [x] Run `npm run build` on `backend/` and `web/`
 - [x] Run concurrency test (`test-concurrency.mjs`)
+- [x] Add Free Cam map inspector (`[4]` / `[F]`) + Cozy Alpine Night procedural map overhaul (textures, river, roads, bridges, 4 building archetypes, landmarks, 3-tier pines, birches, hills, aurora sky dome, tracking shadow camera)
+- [x] Reference-accurate `A1–F6` map rebuild (synced `S1/S2/S3` in backend + client, auto-derived bridges, ~230 road-aligned buildings + OBB colliders, perpendicular arm streetlights, `H0` piers) + GTA rotating minimap, `[M]` full interactive map & 2D/3D Dijkstra GPS ribbon
+- [x] Road network v2 (`2×2` baked `1024px` smooth road tiles, 6 highway exits w/ barricades, `C1` roundabout, off-road `S1/S2/S3` shelters, trimmed bridges, Lambert/shadow 60 FPS optimization pass)
+- [x] Razor-sharp repeating procedural 3D roads + zero-flicker trimmed junctions + Full Drivable 3D Heightfield Terrain (carved river gorge, arched bridges, Pine Ridge overlook, stone foundation skirts, 2-ring alpine mountains, contact AO, van pitch/roll & slope gravity)
+- [x] Clean road topology audit (`0` river clips, `0` `<45°` forks, `0` shelter overlaps), chord-flush junction pads, `C1` roundabout T-flares, stone bridge abutment collars, and cobble `S1/S2/S3` shelter courtyards
+- [x] Detailed Frostline Dispatch Unit 04 delivery van (`DeliveryVan.tsx` + `vanTextures.ts`: merged geometries, open cargo bay w/ 6 tagged bundles, auto-opening rear doors, snow-chain wheels, spinning/steering/tilt, emissive beacon & dome glow, shared remote van variant)
+- [x] Collection Point H0 Industrial Logistics Yard overhaul (`CollectionHubH0.tsx` + `hubTextures.ts`: off-road fenced compound, `H0_GATE` perimeter roads, Main Warehouse, raised Loading Dock w/ 3 color-coded staging pads, Dispatch Office live screen & beacon, Maintenance Bay `1.5s` quick repair, containers, sodium floodlights, Role `[1]` hero camera & minimap sync)
+- [x] Expanded H0 Riverfront Campus (`~180×120 u`, flush `H0_GATE` driveway, Annex B, Container Terminal, gantry crane, forklift, parked fleet van, 2 working AI shuttle vans, 8 animated hi-vis workers) & Solo Auto-Fill restocking (`AUTO-STOCK`)
+- [x] Stateful randomized H0 supply-flow NPCs (dock placers, Annex B carriers, yard inspectors), town-wide AI logistics vans (`TownLogisticsVans.tsx`), and unified strapped/labeled bundle textures across all in-world crates
+- [x] Detailed & living Emergency Winter Shelter Campuses (`ShelterCampuses.tsx` + `shelterTextures.ts`, expanded `S3` diamond loop `32→44 u`, live delivered strapped crates in Drop-Off Bay, brazier/smoke/beacon, 12 stateful NPCs & minimap sync)
+- [x] Expanded `S1` Pine Ridge Sanctuary Campus (`ShelterS1Expansion.tsx`, `114×86 u`: Dormitory, Soup Kitchen/Dining Hall, Medical Tent, Barn, 2nd Fire Pit Courtyard, Water Tower, Fuel Tank, 6 extra stateful NPCs & minimap sync)
+- [x] All 497 town buildings upgraded to 18 4-sided variants (`buildingAtlas.ts` `1024×1024` `4×4` PBR atlas + `townBuildingPrototypes.ts` + `DistrictBuildings.tsx` net `22` draw calls), split `residential` archetype, world-baked fenced Residential gardens, Civic Square plaza borders, upgraded `C1` Clock Tower plaza courtyard & `MiniMapRadar.tsx` tints
 - [ ] Verify 60 FPS in browser & test two-tab race condition
 - [ ] Deploy backend to AWS & frontend to AWS Amplify Hosting
 - [ ] Record <3-min YouTube demo, update `README.md`, submit before midnight IST

@@ -39,8 +39,8 @@ function createInitialShelters(): Shelter[] {
     {
       id: 'shelter-a',
       name: 'S1 · Pine Ridge Shelter',
-      x: -260,
-      z: -320,
+      x: 52,
+      z: -352,
       needed: { blankets: 4, jackets: 2, coats: 2 },
       filled: { blankets: 0, jackets: 0, coats: 0 },
       reserved: { blankets: 0, jackets: 0, coats: 0 },
@@ -50,8 +50,8 @@ function createInitialShelters(): Shelter[] {
     {
       id: 'shelter-b',
       name: 'S2 · Civic East Shelter',
-      x: 330,
-      z: -90,
+      x: 382,
+      z: -105,
       needed: { blankets: 3, jackets: 3, coats: 2 },
       filled: { blankets: 0, jackets: 0, coats: 0 },
       reserved: { blankets: 0, jackets: 0, coats: 0 },
@@ -61,8 +61,8 @@ function createInitialShelters(): Shelter[] {
     {
       id: 'shelter-c',
       name: 'S3 · Society Courtyard',
-      x: 360,
-      z: 300,
+      x: 345,
+      z: 295,
       needed: { blankets: 2, jackets: 2, coats: 4 },
       filled: { blankets: 0, jackets: 0, coats: 0 },
       reserved: { blankets: 0, jackets: 0, coats: 0 },

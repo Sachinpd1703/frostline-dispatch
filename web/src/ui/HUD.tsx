@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { isLiveAwsMode } from '../api/client';
-import { CATEGORY_COLORS } from '../scene/worldGen';
+import { CATEGORY_COLORS, NODES, type WorldLayout } from '../scene/worldGen';
 import { MAX_FOOT_CARGO, MAX_VAN_CARGO, useGameStore } from '../store/gameStore';
 import type { BundleCategory, RoleId } from '../types/game';
 import { MiniMapRadar } from './MiniMapRadar';
@@ -11,7 +11,18 @@ const ROLE_LABELS: Record<RoleId, string> = {
   3: '[3] Dispatcher',
 };
 
-export function HUD() {
+const FREE_CAM_SPOTS: Array<{ label: string; x: number; y: number; z: number; yaw: number; pitch: number }> = [
+  { label: 'Overview', x: 0, y: 290, z: 460, yaw: 0, pitch: -0.58 },
+  { label: 'H0 Piers', x: NODES.H0.x - 10, y: 38, z: NODES.H0.z + 55, yaw: -0.1, pitch: -0.45 },
+  { label: 'Central Br', x: NODES.CB_E.x + 55, y: 34, z: NODES.CB_E.z + 40, yaw: 0.92, pitch: -0.42 },
+  { label: 'Old Market', x: NODES.M1.x + 48, y: 38, z: NODES.M1.z + 52, yaw: 0.72, pitch: -0.45 },
+  { label: 'Clock C1', x: NODES.C1.x + 58, y: 36, z: NODES.C1.z + 58, yaw: 0.78, pitch: -0.38 },
+  { label: 'S1 Ridge', x: NODES.S1.x + 42, y: 30, z: NODES.S1.z + 48, yaw: 0.72, pitch: -0.38 },
+  { label: 'S2 Civic', x: NODES.S2.x + 42, y: 30, z: NODES.S2.z + 48, yaw: 0.72, pitch: -0.38 },
+  { label: 'S3 Cres', x: NODES.S3.x + 55, y: 42, z: NODES.S3.z + 65, yaw: 0.7, pitch: -0.44 },
+];
+
+export function HUD({ layout }: { layout: WorldLayout }) {
   const seed = useGameStore((s) => s.seed);
   const roomId = useGameStore((s) => s.roomId);
   const role = useGameStore((s) => s.role);
@@ -24,7 +35,7 @@ export function HUD() {
   const flatTire = useGameStore((s) => s.flatTire);
   const localBonusScore = useGameStore((s) => s.localBonusScore);
   const localDeliveries = useGameStore((s) => s.localDeliveries);
-  const autoDrive = useGameStore((s) => s.autoDrive);
+  const autoStockActive = useGameStore((s) => s.autoStockActive);
   const highlightedBundleId = useGameStore((s) => s.highlightedBundleId);
   const reroutePrompt = useGameStore((s) => s.reroutePrompt);
   const toasts = useGameStore((s) => s.toasts);
@@ -33,7 +44,13 @@ export function HUD() {
   const hudMetrics = useGameStore((s) => s.hudMetrics);
 
   const setRole = useGameStore((s) => s.setRole);
-  const setAutoDrive = useGameStore((s) => s.setAutoDrive);
+  const freeCam = useGameStore((s) => s.freeCam);
+  const freeCamFog = useGameStore((s) => s.freeCamFog);
+  const toggleFreeCam = useGameStore((s) => s.toggleFreeCam);
+  const toggleFreeCamFog = useGameStore((s) => s.toggleFreeCamFog);
+  const teleportFreeCam = useGameStore((s) => s.teleportFreeCam);
+  const toggleMapExpanded = useGameStore((s) => s.toggleMapExpanded);
+  const setMapExpanded = useGameStore((s) => s.setMapExpanded);
   const toggleMute = useGameStore((s) => s.toggleMute);
   const startOrJoinRoom = useGameStore((s) => s.startOrJoinRoom);
   const regenWorld = useGameStore((s) => s.regenWorld);
@@ -57,12 +74,26 @@ export function HUD() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!useGameStore.getState().roomId || document.activeElement?.tagName === 'INPUT') return;
+      if (document.activeElement?.tagName === 'INPUT') return;
       const k = e.key.toLowerCase();
+      if (k === 'm') {
+        toggleMapExpanded();
+        return;
+      }
+      if (e.code === 'Escape' && useGameStore.getState().mapExpanded) {
+        setMapExpanded(false);
+        return;
+      }
+      if (k === '4' || k === 'f') {
+        toggleFreeCam();
+        return;
+      }
+      const st = useGameStore.getState();
+      if (!st.roomId) return;
       if (k === '1') setRole(1);
       else if (k === '2') setRole(2);
       else if (k === '3') setRole(3);
-      else if (useGameStore.getState().role === 1) {
+      else if (!st.freeCam && st.role === 1) {
         if (k === 'q') void packBundle('blankets');
         else if (k === 'w') void packBundle('jackets');
         else if (k === 'e') void packBundle('coats');
@@ -70,7 +101,7 @@ export function HUD() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [setRole, packBundle]);
+  }, [setRole, packBundle, toggleFreeCam, toggleMapExpanded, setMapExpanded]);
 
   useEffect(() => {
     if (meta?.status === 'ended' && !scoreSubmitted) {
@@ -83,6 +114,53 @@ export function HUD() {
   }, [meta?.status, scoreSubmitted, submitScore]);
 
   if (!roomId || !meta) {
+    if (freeCam) {
+      return (
+        <div className="pointer-events-none fixed inset-x-0 bottom-4 z-40 flex flex-col items-center gap-2 px-3">
+          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-amber-400/45 bg-slate-900/90 px-3 py-2 backdrop-blur-md shadow-2xl">
+            <span className="rounded-lg bg-amber-400/20 px-2 py-1 text-[10px] font-extrabold uppercase tracking-wider text-amber-300 border border-amber-400/35">
+              Free Cam
+            </span>
+            <span className="font-mono text-[11px] text-slate-200 px-1.5">
+              {hudMetrics.freeCamReadout || 'Drag to look · WASD fly · E/Q up/down'}
+            </span>
+            <button
+              onClick={toggleFreeCamFog}
+              className={`rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                freeCamFog
+                  ? 'border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                  : 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+              }`}
+            >
+              {freeCamFog ? 'Fog: ON' : 'Fog: OFF'}
+            </button>
+            <button
+              onClick={toggleFreeCam}
+              className="rounded-lg bg-sky-400 px-2.5 py-1 text-[10px] font-extrabold text-slate-950 hover:bg-sky-300 transition"
+            >
+              Back to Lobby [F]
+            </button>
+          </div>
+          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-xl border border-slate-700/80 bg-slate-900/85 px-2.5 py-1.5 backdrop-blur-md">
+            {FREE_CAM_SPOTS.map((spot) => (
+              <button
+                key={spot.label}
+                onClick={() => teleportFreeCam(spot.x, spot.y, spot.z, spot.yaw, spot.pitch)}
+                className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[10px] font-semibold text-slate-200 hover:border-amber-400 hover:text-amber-300 transition"
+              >
+                {spot.label}
+              </button>
+            ))}
+          </div>
+          <div className="rounded-xl border border-slate-700/60 bg-slate-900/75 px-3 py-1 text-[10px] text-slate-300 backdrop-blur-md">
+            <strong className="text-white">Drag</strong> Look &bull; <strong className="text-white">WASD</strong> Fly &bull;{' '}
+            <strong className="text-white">E/Space</strong> Up &bull; <strong className="text-white">Q/C</strong> Down &bull;{' '}
+            <strong className="text-white">Shift</strong> Boost &bull; <strong className="text-white">Scroll</strong> Speed
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4">
         <div className="w-full max-w-md rounded-3xl border border-sky-400/35 bg-slate-900/90 p-7 text-center shadow-2xl">
@@ -126,6 +204,13 @@ export function HUD() {
               Start Night Shift (3:00)
             </button>
 
+            <button
+              onClick={toggleFreeCam}
+              className="w-full rounded-xl border border-amber-400/40 bg-amber-500/10 hover:bg-amber-500/20 py-2 text-xs font-bold text-amber-300 transition"
+            >
+              Inspect Map (Free Cam · F)
+            </button>
+
             <div className="flex gap-2 pt-2 border-t border-slate-800">
               <input
                 value={joinCode}
@@ -158,9 +243,6 @@ export function HUD() {
   const readyBundles = bundles.filter((b) => b.status === 'ready');
   const totalScore = meta.score + localBonusScore;
   const totalDeliveries = Math.max(meta.peopleWarmed, localDeliveries);
-
-  const activeList = mode === 'driving' ? vanCargo : footCargo;
-  const activeMax = mode === 'driving' ? MAX_VAN_CARGO : MAX_FOOT_CARGO;
   const repairDashOffset = 226.2 * (1 - hudMetrics.repairPct / 100);
 
   return (
@@ -221,7 +303,7 @@ export function HUD() {
               key={r}
               onClick={() => setRole(r)}
               className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold transition ${
-                role === r
+                !freeCam && role === r
                   ? 'bg-gradient-to-br from-sky-400 to-cyan-500 text-slate-950 font-extrabold shadow-lg shadow-sky-500/30'
                   : 'text-slate-200 hover:bg-slate-800/70'
               }`}
@@ -229,6 +311,17 @@ export function HUD() {
               {ROLE_LABELS[r]}
             </button>
           ))}
+          <button
+            onClick={toggleFreeCam}
+            className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold transition ${
+              freeCam
+                ? 'bg-gradient-to-br from-amber-300 to-amber-500 text-slate-950 font-extrabold shadow-lg shadow-amber-500/30'
+                : 'text-amber-300 hover:bg-slate-800/70'
+            }`}
+            title="Toggle Free Cam (4 or F)"
+          >
+            [4] Free Cam
+          </button>
         </div>
 
         {/* Room Code, Seed + Regen, Audio */}
@@ -267,108 +360,149 @@ export function HUD() {
         </div>
       </div>
 
-      {/* SUPPLY PANEL (Role 1) / DISPATCHER PANEL (Role 3) / TOASTS */}
-      <div className="flex flex-col items-center gap-2 my-auto">
-        {role === 1 && (
-          <div className="pointer-events-auto rounded-2xl border border-cyan-400/40 bg-slate-900/85 px-5 py-3 backdrop-blur-md flex flex-wrap items-center gap-3 shadow-xl">
-            <div>
-              <div className="text-[10px] uppercase tracking-widest text-cyan-300 font-bold">H0 Collection Hub Dock</div>
-              <div className="text-xs text-slate-200">
-                Ready bundles: <strong className="text-white font-mono">{readyBundles.length}</strong>/10 · Conflicts blocked:{' '}
-                <strong className="text-emerald-400 font-mono">{meta.conflictsAvoided}</strong>
-              </div>
-            </div>
-            {(
-              [
-                ['blankets', 'Q · Blanket', 'bg-amber-400 text-slate-950'],
-                ['jackets', 'W · Jacket', 'bg-teal-400 text-slate-950'],
-                ['coats', 'E · Kids Coat', 'bg-rose-400 text-slate-950'],
-              ] as Array<[BundleCategory, string, string]>
-            ).map(([cat, label, cls]) => (
-              <button
-                key={cat}
-                onClick={() => void packBundle(cat)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-extrabold active:scale-95 transition ${cls}`}
-              >
-                + {label}
-              </button>
-            ))}
+      {/* TOASTS — tucked neatly under the top bar */}
+      <div className="flex flex-col items-center gap-1.5 mt-2 mb-auto">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`rounded-full px-4 py-1.5 text-xs font-semibold shadow-xl border backdrop-blur-md ${
+              t.kind === 'error'
+                ? 'border-rose-500/70 bg-rose-950/90 text-rose-200'
+                : t.kind === 'warn'
+                  ? 'border-amber-400/60 bg-amber-950/90 text-amber-200'
+                  : t.kind === 'success'
+                    ? 'border-emerald-400/60 bg-emerald-950/90 text-emerald-200'
+                    : 'border-sky-400/50 bg-slate-900/90 text-sky-100'
+            }`}
+          >
+            {t.text}
           </div>
-        )}
-
-        {role === 3 && (
-          <div className="pointer-events-auto rounded-2xl border border-sky-400/35 bg-slate-900/85 p-3 backdrop-blur-md space-y-2 shadow-xl">
-            <div className="flex flex-wrap gap-2">
-              {shelters.map((s) => (
-                <button
-                  key={s.id}
-                  onClick={() => void setPriority(s.id)}
-                  className={`rounded-xl border px-3 py-1.5 text-left text-xs transition ${
-                    meta.priorityShelterId === s.id
-                      ? 'border-rose-400 bg-rose-950/75 text-white'
-                      : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500'
-                  }`}
-                >
-                  <div className="font-bold">{s.name}</div>
-                  <div className="text-[10px] text-slate-400">
-                    Warmth {s.warmth}% · {s.status.toUpperCase()}
-                  </div>
-                </button>
-              ))}
-            </div>
-            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800 text-[11px]">
-              <span className="text-slate-400">Drag/Q/E to Orbit · Scroll to Zoom</span>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => void triggerEvent('WALKIN_FULL')}
-                  className="rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1 font-semibold text-emerald-300"
-                >
-                  Trigger Walk-In Full
-                </button>
-                <button
-                  onClick={() => void triggerEvent('COLD_WAVE')}
-                  className="rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1 font-semibold text-rose-300"
-                >
-                  Trigger Cold Wave (2x)
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        <div className="flex flex-col items-center gap-1.5">
-          {toasts.map((t) => (
-            <div
-              key={t.id}
-              className={`rounded-full px-4 py-1.5 text-xs font-semibold shadow-xl border backdrop-blur-md ${
-                t.kind === 'error'
-                  ? 'border-rose-500/70 bg-rose-950/90 text-rose-200'
-                  : t.kind === 'warn'
-                    ? 'border-amber-400/60 bg-amber-950/90 text-amber-200'
-                    : t.kind === 'success'
-                      ? 'border-emerald-400/60 bg-emerald-950/90 text-emerald-200'
-                      : 'border-sky-400/50 bg-slate-900/90 text-sky-100'
-              }`}
-            >
-              {t.text}
-            </div>
-          ))}
-        </div>
+        ))}
       </div>
 
       {/* BOTTOM ROW */}
       <div className="flex items-end justify-between gap-3 w-full">
-        <MiniMapRadar />
+        <MiniMapRadar layout={layout} />
 
-        {/* Center Contextual Prompt + Volunteer Ready Claims + Controls */}
-        <div className="flex flex-col items-center gap-2 mb-1">
-          {hudMetrics.actionPrompt && (
-            <div className="rounded-full border border-amber-400/55 bg-slate-900/85 px-4 py-2 text-xs sm:text-sm font-bold text-amber-300 backdrop-blur-md shadow-lg">
+        {/* Bottom-Center Dock: Role Panels, Free Cam Inspector, Prompts & Controls */}
+        <div className="flex flex-col items-center gap-1.5 mb-0.5 max-w-2xl">
+          {!freeCam && hudMetrics.actionPrompt && (
+            <div className="rounded-full border border-amber-400/55 bg-slate-900/85 px-4 py-1.5 text-xs sm:text-sm font-bold text-amber-300 backdrop-blur-md shadow-lg">
               {hudMetrics.actionPrompt}
             </div>
           )}
 
-          {role === 2 && (
+          {freeCam && (
+            <div className="pointer-events-auto rounded-2xl border border-amber-400/45 bg-slate-900/90 px-3 py-2 backdrop-blur-md space-y-1.5 shadow-xl">
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <span className="text-[10px] uppercase tracking-widest text-amber-300 font-extrabold">
+                  Free Cam
+                </span>
+                <span className="font-mono text-[11px] text-slate-200">
+                  {hudMetrics.freeCamReadout || 'Drag Look · WASD Fly · E/Q Up/Down'}
+                </span>
+                <button
+                  onClick={toggleFreeCamFog}
+                  className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold transition ${
+                    freeCamFog
+                      ? 'border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                      : 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                  }`}
+                >
+                  {freeCamFog ? 'Fog: ON' : 'Fog: OFF'}
+                </button>
+                <button
+                  onClick={toggleFreeCam}
+                  className="rounded-lg bg-slate-700 hover:bg-slate-600 px-2 py-0.5 text-[10px] font-bold text-white"
+                >
+                  Exit [F]
+                </button>
+              </div>
+              <div className="flex flex-wrap justify-center gap-1 pt-1 border-t border-slate-800">
+                {FREE_CAM_SPOTS.map((spot) => (
+                  <button
+                    key={spot.label}
+                    onClick={() => teleportFreeCam(spot.x, spot.y, spot.z, spot.yaw, spot.pitch)}
+                    className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[10px] font-semibold text-slate-200 hover:border-amber-400 hover:text-amber-300 transition"
+                  >
+                    {spot.label}
+                  </button>
+                ))}
+              </div>
+              <div className="text-[10px] text-slate-400 text-center">
+                Drag Look &bull; WASD Fly &bull; E/Space Up &bull; Q/C Down &bull; Shift Boost &bull; Scroll Speed
+              </div>
+            </div>
+          )}
+
+          {!freeCam && role === 1 && (
+            <div className="pointer-events-auto rounded-2xl border border-cyan-400/40 bg-slate-900/85 px-4 py-2 backdrop-blur-md flex flex-wrap items-center justify-center gap-2.5 shadow-xl">
+              <div>
+                <div className="text-[10px] uppercase tracking-widest text-cyan-300 font-bold">H0 Collection Hub Dock</div>
+                <div className="text-[11px] text-slate-200">
+                  Ready: <strong className="text-white font-mono">{readyBundles.length}</strong>/10 · Blocked:{' '}
+                  <strong className="text-emerald-400 font-mono">{meta.conflictsAvoided}</strong>
+                </div>
+              </div>
+              {(
+                [
+                  ['blankets', 'Q · Blanket', 'bg-amber-400 text-slate-950'],
+                  ['jackets', 'W · Jacket', 'bg-teal-400 text-slate-950'],
+                  ['coats', 'E · Kids Coat', 'bg-rose-400 text-slate-950'],
+                ] as Array<[BundleCategory, string, string]>
+              ).map(([cat, label, cls]) => (
+                <button
+                  key={cat}
+                  onClick={() => void packBundle(cat)}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold active:scale-95 transition ${cls}`}
+                >
+                  + {label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {!freeCam && role === 3 && (
+            <div className="pointer-events-auto rounded-2xl border border-sky-400/35 bg-slate-900/85 px-3 py-2 backdrop-blur-md space-y-1.5 shadow-xl">
+              <div className="flex flex-wrap justify-center gap-1.5">
+                {shelters.map((s) => (
+                  <button
+                    key={s.id}
+                    onClick={() => void setPriority(s.id)}
+                    className={`rounded-xl border px-2.5 py-1 text-left text-[11px] transition ${
+                      meta.priorityShelterId === s.id
+                        ? 'border-rose-400 bg-rose-950/75 text-white'
+                        : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <div className="font-bold">{s.name}</div>
+                    <div className="text-[10px] text-slate-400">
+                      Warmth {s.warmth}% · {s.status.toUpperCase()}
+                    </div>
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800 text-[10px]">
+                <span className="text-slate-400">Drag/Q/E to Orbit · Scroll to Zoom</span>
+                <div className="flex gap-1.5">
+                  <button
+                    onClick={() => void triggerEvent('WALKIN_FULL')}
+                    className="rounded-lg bg-slate-800 hover:bg-slate-700 px-2 py-0.5 font-semibold text-emerald-300"
+                  >
+                    Trigger Walk-In Full
+                  </button>
+                  <button
+                    onClick={() => void triggerEvent('COLD_WAVE')}
+                    className="rounded-lg bg-slate-800 hover:bg-slate-700 px-2 py-0.5 font-semibold text-rose-300"
+                  >
+                    Trigger Cold Wave (2x)
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {!freeCam && role === 2 && (
             <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-slate-700/70 bg-slate-900/80 px-3 py-1.5 backdrop-blur-md">
               {readyBundles.slice(0, 3).map((b) => (
                 <button
@@ -383,36 +517,45 @@ export function HUD() {
                   Claim {b.category}
                 </button>
               ))}
-              {vanCargo.length > 0 && (
-                <button
-                  onClick={() => setAutoDrive(!autoDrive)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
-                    autoDrive ? 'bg-emerald-400 text-slate-950' : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
-                  }`}
-                >
-                  {autoDrive ? 'Auto-Drive: ON' : 'Auto-Drive'}
-                </button>
+              {autoStockActive && (
+                <span className="rounded-lg border border-cyan-400/45 bg-cyan-950/75 px-2 py-1 text-[10px] font-bold text-cyan-200">
+                  AUTO-STOCK
+                </span>
               )}
             </div>
           )}
 
-          <div className="hidden md:flex rounded-xl border border-slate-700/70 bg-slate-900/75 px-3 py-1.5 text-[10px] text-slate-300 items-center gap-2.5 backdrop-blur-md">
-            <span>
-              <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">WASD</kbd> Move
-            </span>
-            <span className="opacity-40">&bull;</span>
-            <span>
-              <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">E</kbd> Exit / Load / Repair
-            </span>
-            <span className="opacity-40">&bull;</span>
-            <span>
-              <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">Space</kbd> Horn
-            </span>
-            <span className="opacity-40">&bull;</span>
-            <span>
-              <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">1/2/3</kbd> Cameras
-            </span>
-          </div>
+          {!freeCam && (
+            <div className="hidden md:flex rounded-xl border border-slate-700/70 bg-slate-900/75 px-3 py-1 text-[10px] text-slate-300 items-center gap-2.5 backdrop-blur-md">
+              <span>
+                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">WASD</kbd> Move
+              </span>
+              <span className="opacity-40">&bull;</span>
+              <span>
+                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">E</kbd> Enter/Exit/Claim
+              </span>
+              <span className="opacity-40">&bull;</span>
+              <span>
+                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">Shift+E</kbd> Repair Tire
+              </span>
+              <span className="opacity-40">&bull;</span>
+              <span>
+                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">Space</kbd> Horn
+              </span>
+              <span className="opacity-40">&bull;</span>
+              <span>
+                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">Drag/Scroll</kbd> Cam
+              </span>
+              <span className="opacity-40">&bull;</span>
+              <span>
+                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">M</kbd> Map
+              </span>
+              <span className="opacity-40">&bull;</span>
+              <span>
+                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white font-bold">1/2/3/4</kbd> Cameras
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Bottom-Right: Speedometer, Tires, 6-Slot Cargo, Stability */}
@@ -435,24 +578,47 @@ export function HUD() {
 
           <div>
             <div className="flex justify-between text-[9px] uppercase font-bold text-slate-400 mb-1">
-              <span>{mode === 'driving' ? 'Van Cargo' : 'In Arms'}</span>
+              <span>Van Cargo</span>
               <span className="font-mono text-sky-300">
-                {activeList.length}/{activeMax}
+                {vanCargo.length}/{MAX_VAN_CARGO}
               </span>
             </div>
             <div className="grid grid-cols-6 gap-1">
               {Array.from({ length: MAX_VAN_CARGO }).map((_, i) => {
-                const b = activeList[i];
+                const b = vanCargo[i];
                 return (
                   <div
                     key={i}
-                    className={`h-3 rounded-sm border border-slate-700 ${i >= activeMax ? 'opacity-20' : ''}`}
+                    className="h-3 rounded-sm border border-slate-700"
                     style={b ? { backgroundColor: CATEGORY_COLORS[b.category] } : undefined}
                   />
                 );
               })}
             </div>
           </div>
+
+          {mode === 'onFoot' && (
+            <div>
+              <div className="flex justify-between text-[9px] uppercase font-bold text-slate-400 mb-1">
+                <span>In Arms</span>
+                <span className="font-mono text-amber-300">
+                  {footCargo.length}/{MAX_FOOT_CARGO}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {Array.from({ length: MAX_FOOT_CARGO }).map((_, i) => {
+                  const b = footCargo[i];
+                  return (
+                    <div
+                      key={i}
+                      className="h-2.5 rounded-sm border border-slate-700"
+                      style={b ? { backgroundColor: CATEGORY_COLORS[b.category] } : undefined}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div>
             <div className="flex justify-between text-[9px] uppercase font-bold text-slate-400 mb-0.5">
