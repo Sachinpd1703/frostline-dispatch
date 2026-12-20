@@ -91,7 +91,7 @@ export const apiClient = {
         roomId,
         status: 'active',
         startedAt: now,
-        endsAt: now + 180_000,
+        endsAt: now + 300_000,
         coldWaveActive: false,
         coldWaveEndsAt: 0,
         walkInTriggered: false,

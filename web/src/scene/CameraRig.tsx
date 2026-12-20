@@ -220,7 +220,7 @@ export function CameraRig() {
       // [1] Supply Team — Wide hero front-apron view framing the full expanded H0 riverfront campus
       const h0Y = getDriveHeight(NODES.H0.x, NODES.H0.z);
       _desiredPos.set(NODES.H0.x + 56, h0Y + 42, NODES.H0.z + 64);
-      _lookAt.set(NODES.H0.x + 18, h0Y + 4, NODES.H0.z - 16);
+      _lookAt.set(NODES.H0.x + 42, h0Y + 4, NODES.H0.z - 16);
     } else if (role === 2) {
       // [2] Volunteer — Mouse-orbitable & zoomable chase cam (driving + on-foot)
       const idleMs = performance.now() - liveSim.volCamLastDragAt;

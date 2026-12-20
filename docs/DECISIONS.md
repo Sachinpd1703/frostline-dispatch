@@ -237,3 +237,30 @@
   1. Added `PREVIEW_SHELTERS` fallback from `SHELTER_PLAZAS` in `ShelterCampuses.tsx` and `MiniMapRadar.tsx` so all 3 full shelter campuses (buildings, braziers, beacons, smoke, NPCs) and map dots render whenever room shelters aren't loaded yet.
   2. Mounted `<MiniMapRadar layout={layout} />` in lobby Free Cam (`HUD.tsx`), switched radar tracking in Free Cam to `liveSim.freeCamX/Z/Yaw` (`CAM · M` label, GPS route hidden), and wired clicking the `[M]` expanded map in Free Cam to teleport Free Cam (`Math.max(freeCamY, getTerrainHeight + 28)`) while keeping current yaw/pitch and auto-closing the map.
 - **Consequences:** Complete, faithful map inspection from the lobby and seamless Free Cam navigation with zero backend changes.
+
+## ADR-030: Winter-Relief Story, 4-Character Radio Dialogues & Procedural Dopamine Sound Engine (2026-12-20)
+- **Context:** The game lacked narrative context explaining why people need warm clothes in winter, how shelters care for them, and how volunteers help. Audio was limited to bare oscillator SFX (`sfx.ts`) with no ambient music, reverb, wind, hearth warmth, or footsteps.
+- **Decision:**
+  1. Added `web/src/story/storyContent.ts` with 4 warm, grounded characters (**Asha** `H0`, **Rohan** `S1`, **Dr. Meera** `S2`, **Nani Kavita** `S3`), trigger-keyed dialogue pools (`shift_start`, `first_pack`, `first_claim`, `deliver_S1..S3`, repeat thank-yous, `cold_wave`, `walkin_full`, `reroute_done`, `streak_3`, `deliveries_6`, `halfway_shift`, `final_30s`), lobby story lines, and dynamic `getShiftEpilogue()`.
+  2. Added `web/src/ui/RadioDialogue.tsx` matching ADR-028's flat `.hud-surface` design: bottom-left above minimap, geometric inline SVG speaker badges, typewriter reveal with character-voiced radio blips, priority preemption, countdown hairline, and click/`Enter` skip.
+  3. Added `web/src/audio/soundEngine.ts` (100% procedural Web Audio API, zero external downloads) with `DynamicsCompressor`, procedural `2.6s` alpine convolution reverb, adaptive warm pad chords (`Fmaj7 → Am7 → Dm7 → Bbmaj7`), sparse pentatonic kalimba/celesta plucks, breathing winter wind, proximity-faded shelter hearth crackle, speed-reactive van hum, gait-synced snow footsteps, and streak-climbing major-9th delivery blooms.
+  4. Turned `web/src/audio/sfx.ts` into a backwards-compatible facade, wired `audioMix` (`Master`/`Music`/`Ambience`/`SFX` persisted in `localStorage`) into a flat top-bar `Audio` popover in `HUD.tsx`, and added the optional `Why We Drive` lobby panel and Shift Summary epilogue.
+- **Consequences:** Rich emotional storytelling and relaxing, dopamine-rewarding adaptive audio with zero backend/DynamoDB schema changes, zero external audio assets, zero `useFrame` allocations, and zero extra WebGL lights or draw calls.
+
+## ADR-031: Unified 3D Model Viewer / Inspector, Menu Exit Shift & 5-Min Shift (2026-12-20)
+- **Context:** Wanted an interactive in-app 3D turntable viewer matching the HTML reference prototypes (Van Inspector, Shelter S2 Diorama, Complete Building Atlas), an Exit Shift option inside the Menu popover, and a slightly longer 5-minute shift.
+- **Decision:**
+  1. Added `web/src/ui/ModelViewerModal.tsx` with an isolated R3F `<Canvas>` (unmounted when closed → zero live-game draw-call/memory overhead), `OrbitControls`, `Auto-Orbit`, 5 camera presets (`Hero`, `Front`, `Rear`, `Side`, `Top`), and 4 tabs reusing existing cached procedural builders/textures: **Van** (`DeliveryVan` Unit 04/02, doors, cargo `0–6`, beacon, flat tire), **Shelter** (new exported `ShelterDiorama` for `S1/S2/S3` + brazier fire toggle), **Buildings (18)** (`BUILDING_VARIANT_MAP` + `getBuildingAtlas()` with archetype filter and `←/→` keyboard cycling), and **Volunteer** (`VolunteerCourier` `Idle/Walk/Carry/Sprint` poses).
+  2. Accessible from both Lobby (`View Models`) and in-game Menu (`Model Viewer`).
+  3. Added inline-confirmed `Exit Shift` (`Confirm Exit` / `Cancel`) at the bottom of the Menu popover calling `resetToLobby()`.
+  4. Extended shift duration from `180_000 ms` (3 min) to `300_000 ms` (5 min) across `backend/src/handlers/room.ts` and `web/src/api/client.ts` (moving `halfway_shift` radio dialogue to `2:25–2:45`).
+- **Consequences:** Zero extra draw calls during gameplay, full prototype-style model inspection built directly inside the app, safe shift exit flow, and relaxed 5-minute pacing.
+
+## ADR-032: Right-Side Supply & Dispatcher Operational Dashboards (2026-12-20)
+- **Context:** In `1 Supply` and `3 Dispatcher` modes, only a slim bottom-center strip was shown while the right side of the screen stayed empty, making it harder to see live shelter demands, the ready queue, event triggers, and radio history at a glance.
+- **Decision:**
+  1. Added `web/src/ui/RoleDashboards.tsx` containing `<SupplyDashboard />` and `<DispatcherDashboard />` docked as crisp `320–340px` right-side rails (`right-4 top-14 bottom-[112px]`) using strictly the existing ADR-028 `.hud-surface` hairline aesthetic (clearing the top bar and bottom-right speedometer, auto-hidden in Free Cam, `[M]` Map, and Model Viewer).
+  2. Supply rail exposes `Ready X/10` / `Blocked` / `Auto-Stock`, 3 color-coded `[Q]/[W]/[E]` Pack buttons, live scrollable Ready Dock Queue, and `S1–S3` Shelter Demand bars.
+  3. Dispatcher rail exposes `Ready / Transit / Done` counts, `S1–S3` shelter status cards with 1-click `Pin` priority, `Walk-In Full (S2)` / `Cold Wave ×2` triggers, and a compact 6-entry `Radio Log` backed by `useGameStore.radioLog`.
+  4. Shifted Role `1` (`Supply`) camera look-at slightly east (`NODES.H0.x + 18 → +42`) in `CameraRig.tsx` so `H0` sits balanced in the open left space beside the Supply rail.
+- **Consequences:** Purposeful, zero-clutter operational dashboards for both desk roles without leaving the minimal diegetic UI system or affecting Volunteer driving space.

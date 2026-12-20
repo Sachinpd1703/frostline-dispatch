@@ -9,7 +9,7 @@ import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { ddb, json, parseBody, roomPk, shelterSk, TABLE_NAME, ttl24h } from '../db/dynamo.js';
 import type { Bundle, LeaderboardEntry, PlayerState, RoomMeta, Shelter } from '../types.js';
 
-const SHIFT_DURATION_MS = 180_000;
+const SHIFT_DURATION_MS = 300_000;
 
 function randomRoomId(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';

@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { apiClient } from '../api/client';
 import { sfx } from '../audio/sfx';
+import { soundEngine, type AudioMix } from '../audio/soundEngine';
+import { pickDialogueLine, type DialogueLine } from '../story/storyContent';
 import { getH0DockPadCategoryAt, isNearVanCabEntry, isNearVanRear, liveSim, resetLiveSim } from '../scene/liveSim';
 import { NODES } from '../scene/worldGen';
 import type { Bundle, BundleCategory, LeaderboardEntry, RoleId, RoomMeta, RoomSnapshot, Shelter } from '../types/game';
@@ -34,6 +36,7 @@ interface GameState {
   freeCam: boolean;
   freeCamFog: boolean;
   mapExpanded: boolean;
+  modelViewerOpen: boolean;
   customWaypoint: { x: number; z: number; label: string } | null;
 
   vanCargo: Bundle[];
@@ -52,6 +55,13 @@ interface GameState {
   leaderboard: LeaderboardEntry[];
   toasts: ToastMessage[];
   muted: boolean;
+  audioMix: AudioMix;
+  activeDialogue: DialogueLine | null;
+  dialogueQueue: DialogueLine[];
+  radioLog: DialogueLine[];
+  seenDialogueKeys: Record<string, boolean>;
+  deliveryStreak: number;
+  lastDeliveryAt: number;
   packingCooldown: boolean;
   autoStockActive: boolean;
   hudMetrics: HudMetrics;
@@ -64,9 +74,14 @@ interface GameState {
   teleportFreeCam: (x: number, y: number, z: number, yaw?: number, pitch?: number) => void;
   toggleMapExpanded: () => void;
   setMapExpanded: (expanded: boolean) => void;
+  setModelViewerOpen: (open: boolean) => void;
+  toggleModelViewer: () => void;
   setCustomWaypoint: (wp: { x: number; z: number; label: string } | null) => void;
   clearCustomWaypoint: () => void;
   toggleMute: () => void;
+  setAudioMix: (partial: Partial<AudioMix>) => void;
+  enqueueDialogue: (key: string, once?: boolean) => void;
+  dismissDialogue: () => void;
   pushToast: (text: string, kind?: ToastMessage['kind']) => void;
   setHudMetrics: (partial: Partial<HudMetrics>) => void;
 
@@ -110,6 +125,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   freeCam: false,
   freeCamFog: true,
   mapExpanded: false,
+  modelViewerOpen: false,
   customWaypoint: null,
 
   vanCargo: [],
@@ -127,7 +143,14 @@ export const useGameStore = create<GameState>((set, get) => ({
   players: [],
   leaderboard: [],
   toasts: [],
-  muted: false,
+  muted: soundEngine.muted,
+  audioMix: { ...soundEngine.mix },
+  activeDialogue: null,
+  dialogueQueue: [],
+  radioLog: [],
+  seenDialogueKeys: {},
+  deliveryStreak: 0,
+  lastDeliveryAt: 0,
   packingCooldown: false,
   autoStockActive: false,
   hudMetrics: {
@@ -166,12 +189,67 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
   toggleMapExpanded: () => set((s) => ({ mapExpanded: !s.mapExpanded })),
   setMapExpanded: (mapExpanded) => set({ mapExpanded }),
+  setModelViewerOpen: (modelViewerOpen) => set({ modelViewerOpen }),
+  toggleModelViewer: () => set((s) => ({ modelViewerOpen: !s.modelViewerOpen })),
   setCustomWaypoint: (customWaypoint) => set({ customWaypoint }),
   clearCustomWaypoint: () => set({ customWaypoint: null }),
   toggleMute: () => {
     const next = !get().muted;
-    sfx.muted = next;
+    soundEngine.setMuted(next);
     set({ muted: next });
+  },
+  setAudioMix: (partial) => {
+    soundEngine.setMix(partial);
+    set({ audioMix: { ...soundEngine.mix } });
+  },
+  enqueueDialogue: (key, once = false) => {
+    const state = get();
+    if (once && state.seenDialogueKeys[key]) return;
+    if (state.meta?.status === 'ended') return;
+    const line = pickDialogueLine(key);
+    if (!line) return;
+
+    const nextSeen = once ? { ...state.seenDialogueKeys, [key]: true } : state.seenDialogueKeys;
+    const nextLog = [...state.radioLog.slice(-5), line];
+
+    if (!state.activeDialogue) {
+      set({ activeDialogue: line, seenDialogueKeys: nextSeen, radioLog: nextLog });
+      return;
+    }
+
+    // High-priority event lines preempt ambient/normal chatter cleanly
+    if (line.priority === 'high' && state.activeDialogue.priority !== 'high') {
+      set({
+        activeDialogue: line,
+        dialogueQueue: state.dialogueQueue.slice(-1),
+        seenDialogueKeys: nextSeen,
+        radioLog: nextLog,
+      });
+      return;
+    }
+
+    if (state.dialogueQueue.length >= 2) {
+      set({
+        dialogueQueue: [...state.dialogueQueue.slice(-1), line],
+        seenDialogueKeys: nextSeen,
+        radioLog: nextLog,
+      });
+      return;
+    }
+
+    set({
+      dialogueQueue: [...state.dialogueQueue, line],
+      seenDialogueKeys: nextSeen,
+      radioLog: nextLog,
+    });
+  },
+  dismissDialogue: () => {
+    const { dialogueQueue } = get();
+    if (dialogueQueue.length > 0) {
+      set({ activeDialogue: dialogueQueue[0], dialogueQueue: dialogueQueue.slice(1) });
+    } else {
+      set({ activeDialogue: null });
+    }
   },
 
   setHudMetrics: (partial) =>
@@ -224,6 +302,13 @@ export const useGameStore = create<GameState>((set, get) => ({
       localDeliveries: 0,
       reroutePrompt: null,
       autoDrive: false,
+      modelViewerOpen: false,
+      activeDialogue: null,
+      dialogueQueue: [],
+      radioLog: [],
+      seenDialogueKeys: {},
+      deliveryStreak: 0,
+      lastDeliveryAt: 0,
     });
 
     get().pushToast(
@@ -232,6 +317,7 @@ export const useGameStore = create<GameState>((set, get) => ({
         : `Joined Room ${refreshed.meta.roomId}!`,
       'success'
     );
+    get().enqueueDialogue('shift_start', true);
   },
 
   regenWorld: async (newSeed) => {
@@ -279,13 +365,21 @@ export const useGameStore = create<GameState>((set, get) => ({
 
       if (snap.meta.status === 'active') {
         const elapsed = Date.now() - snap.meta.startedAt;
+        const remainingMs = snap.meta.endsAt - Date.now();
         if (elapsed > 45_000 && !snap.meta.walkInTriggered && shelters.length > 0) {
           void apiClient.triggerEvent(roomId, 'WALKIN_FULL', 'shelter-b');
         } else if (elapsed > 90_000 && !snap.meta.coldWaveActive && snap.meta.coldWaveEndsAt === 0) {
           void apiClient.triggerEvent(roomId, 'COLD_WAVE');
         }
+        if (elapsed > 145_000 && elapsed < 165_000) {
+          get().enqueueDialogue('halfway_shift', true);
+        }
+        if (remainingMs > 0 && remainingMs <= 30_000) {
+          get().enqueueDialogue('final_30s', true);
+        }
       }
 
+      const prevMeta = get().meta;
       set({
         meta: snap.meta,
         shelters: snap.shelters,
@@ -293,6 +387,13 @@ export const useGameStore = create<GameState>((set, get) => ({
         players: snap.players,
         reroutePrompt: nextReroute,
       });
+
+      if (prevMeta && !prevMeta.coldWaveActive && snap.meta.coldWaveActive) {
+        get().enqueueDialogue('cold_wave', true);
+      }
+      if (prevMeta && !prevMeta.walkInTriggered && snap.meta.walkInTriggered) {
+        get().enqueueDialogue('walkin_full', true);
+      }
 
       // Solo Auto-Fill: trigger when players <= 1 & ready < 3, keep packing every 4s (2.5s Cold Wave) up to 6!
       const isSolo = snap.players.length <= 1;
@@ -342,6 +443,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       await apiClient.packBundle(roomId, category, targetShelterId);
       await get().pollRoom();
       get().pushToast(`Packed ${category} onto H0 Dock!`, 'success');
+      get().enqueueDialogue('first_pack', true);
     } finally {
       setTimeout(() => set({ packingCooldown: false }), 300);
     }
@@ -376,6 +478,7 @@ export const useGameStore = create<GameState>((set, get) => ({
           get().pushToast(`Claimed ${res.bundle.category}! Target: ${res.bundle.targetShelterId.toUpperCase()}`, 'success');
         }
         void get().pollRoom();
+        get().enqueueDialogue('first_claim', true);
         return true;
       }
 
@@ -418,25 +521,48 @@ export const useGameStore = create<GameState>((set, get) => ({
 
     try {
       const res = await apiClient.deliverBundle(roomId, chosen.id, playerId, shelterId);
-      sfx.deliver();
+      const nowMs = Date.now();
+      const prevStreak = nowMs - get().lastDeliveryAt < 22_000 ? get().deliveryStreak : 0;
+      const nextStreak = prevStreak + 1;
+      const totalDeliveredAfter = Math.max(get().meta?.peopleWarmed ?? 0, get().localDeliveries) + 1;
+      sfx.deliver(nextStreak);
       if (source === 'van') {
         set((s) => ({
           vanCargo: s.vanCargo.filter((_, i) => i !== chosenIdx),
           autoDrive: false,
           reroutePrompt: null,
           localDeliveries: s.localDeliveries + 1,
+          deliveryStreak: nextStreak,
+          lastDeliveryAt: nowMs,
         }));
       } else {
         set((s) => ({
           footCargo: s.footCargo.filter((_, i) => i !== chosenIdx),
           reroutePrompt: null,
           localDeliveries: s.localDeliveries + 1,
+          deliveryStreak: nextStreak,
+          lastDeliveryAt: nowMs,
         }));
       }
       get().pushToast(
         `Delivered ${chosen.category} to ${targetShelter?.name || shelterId}! +${res.pointsAwarded}${res.coldWaveBonus ? ' (2x COLD WAVE!)' : ''}`,
         'success'
       );
+
+      // Map backend shelterId to story character keys
+      const sTag =
+        shelterId === 'shelter-a' ? 'S1' : shelterId === 'shelter-b' ? 'S2' : shelterId === 'shelter-c' ? 'S3' : '';
+      if (sTag) {
+        const firstKey = `deliver_${sTag}`;
+        if (!get().seenDialogueKeys[firstKey]) {
+          get().enqueueDialogue(firstKey, true);
+        } else {
+          get().enqueueDialogue(`deliver_repeat_${sTag}`, false);
+        }
+      }
+      if (nextStreak === 3) get().enqueueDialogue('streak_3', true);
+      if (totalDeliveredAfter === 6) get().enqueueDialogue('deliveries_6', true);
+
       void get().pollRoom();
     } catch {
       get().pushToast('Delivery sync failed — try again', 'warn');
@@ -463,6 +589,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     });
     liveSim.autoDriveWaypointIdx = 0;
     get().pushToast(`Atomic reroute complete → ${newShelterId.toUpperCase()}!`, 'success');
+    get().enqueueDialogue('reroute_done', true);
     void get().pollRoom();
   },
 
@@ -516,6 +643,13 @@ export const useGameStore = create<GameState>((set, get) => ({
       flatTire: false,
       reroutePrompt: null,
       autoDrive: false,
+      modelViewerOpen: false,
+      activeDialogue: null,
+      dialogueQueue: [],
+      radioLog: [],
+      seenDialogueKeys: {},
+      deliveryStreak: 0,
+      lastDeliveryAt: 0,
     });
   },
 
@@ -533,6 +667,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       liveSim.walkerVx = 0;
       liveSim.walkerVz = 0;
       liveSim.volCamYawOffset = liveSim.vanAngle + liveSim.volCamYawOffset;
+      sfx.vanDoor();
       set({ mode: 'onFoot', autoDrive: false });
       get().pushToast('On foot — WASD walks where camera looks (Shift to sprint)!', 'info');
       return;
@@ -630,6 +765,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       liveSim.walkerVx = 0;
       liveSim.walkerVz = 0;
       // Auto-transfer foot cargo into van if space available for smooth UX
+      sfx.vanDoor();
       if (state.footCargo.length > 0 && state.vanCargo.length + state.footCargo.length <= MAX_VAN_CARGO) {
         set((s) => ({
           mode: 'driving',

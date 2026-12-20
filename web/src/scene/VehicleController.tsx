@@ -2,6 +2,7 @@ import { useFrame } from '@react-three/fiber';
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { sfx } from '../audio/sfx';
+import { soundEngine } from '../audio/soundEngine';
 import { MAX_FOOT_CARGO, MAX_VAN_CARGO, useGameStore } from '../store/gameStore';
 import { DeliveryVan, type DeliveryVanHandle } from './assets/DeliveryVan';
 import { AssetModel } from './assets/ModelLoader';
@@ -81,6 +82,7 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
     idx: number;
     active: boolean;
   }>({ targetId: '', points: [], idx: 0, active: false });
+  const lastStepIdxRef = useRef(0);
 
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
@@ -429,6 +431,11 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
           const strideUnits = 2 * 1.135 * Math.sin(hipMax); // ~1.32 u walk / ~1.60 u sprint
           if (speedNow > 0.18 && !repairHeld && !airborne) {
             liveSim.gaitPhase += (speedNow / strideUnits) * Math.PI * dt;
+            const stepIdx = Math.floor(liveSim.gaitPhase / Math.PI);
+            if (stepIdx !== lastStepIdxRef.current) {
+              lastStepIdxRef.current = stepIdx;
+              if (speedNow > 1.2) sfx.footstep(sprinting);
+            }
           }
 
           // Smoothly blend ONLY the weight (never lerp oscillating angles -> zero amplitude loss / zero lag!)
@@ -757,8 +764,36 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
       lastPromptRef.current = promptText;
       const posX = store.mode === 'driving' ? liveSim.vanX : liveSim.walkerX;
       const posZ = store.mode === 'driving' ? liveSim.vanZ : liveSim.walkerZ;
+      const speedMphNow =
+        store.mode === 'driving'
+          ? Math.round(Math.abs(liveSim.vanSpeed) * 2.1)
+          : keysPressed['KeyW'] || keysPressed['KeyA'] || keysPressed['KeyS'] || keysPressed['KeyD']
+            ? 4
+            : 0;
+
+      // Zero-allocation ambient & adaptive music mix update
+      let minShelterDist = 999;
+      let warmthSum = 0;
+      const shelterList = store.shelters;
+      for (let i = 0; i < shelterList.length; i++) {
+        const s = shelterList[i];
+        const d = Math.hypot(posX - s.x, posZ - s.z);
+        if (d < minShelterDist) minShelterDist = d;
+        warmthSum += s.warmth;
+      }
+      const hearthProx = Math.max(0, Math.min(1, 1 - (minShelterDist - 8) / 42));
+      const avgW = shelterList.length > 0 ? warmthSum / shelterList.length : 40;
+      soundEngine.updateMix(
+        speedMphNow,
+        hearthProx,
+        Boolean(store.meta?.coldWaveActive),
+        store.mode === 'onFoot',
+        !store.roomId || store.meta?.status !== 'active',
+        avgW,
+      );
+
       store.setHudMetrics({
-        speedMph: store.mode === 'driving' ? Math.round(Math.abs(liveSim.vanSpeed) * 2.1) : keysPressed['KeyW'] || keysPressed['KeyA'] || keysPressed['KeyS'] || keysPressed['KeyD'] ? 4 : 0,
+        speedMph: speedMphNow,
         wobblePct: Math.round(liveSim.wobble),
         district: districtNameAt(posX, posZ),
         repairPct: Math.round(

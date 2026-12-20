@@ -7,6 +7,7 @@ import { useGameStore } from '../../store/gameStore';
 import type { BundleCategory, Shelter } from '../../types/game';
 import { CATEGORY_COLORS, getTerrainHeight, SHELTER_PLAZAS } from '../worldGen';
 import { getHubTextures } from './hubTextures';
+import { ShelterS1WingDiorama } from './ShelterS1Expansion';
 import { getShelterTextures } from './shelterTextures';
 import { getVanTextures } from './vanTextures';
 
@@ -241,6 +242,161 @@ const FENCE_PANELS: ReadonlyArray<{ pos: [number, number, number]; size: [number
   { pos: [-12, 1.55, 14], size: [12, 3.1], rotY: 0 },
   { pos: [12.5, 1.55, 14], size: [11, 3.1], rotY: 0 },
 ];
+
+export const SHELTER_DIORAMA_COUNT = 3;
+
+/**
+ * Reusable standalone Emergency Winter Shelter diorama for the 3D Model Viewer / Inspector.
+ * Shares exact merged geometries and PBR textures with the live town (zero duplication).
+ */
+export function ShelterDiorama({
+  variantId = 'S2',
+  fireOn = true,
+}: {
+  variantId?: 'S1' | 'S2' | 'S3';
+  fireOn?: boolean;
+}) {
+  const sTex = useMemo(() => getShelterTextures(), []);
+  const hTex = useMemo(() => getHubTextures(), []);
+  const vTex = useMemo(() => getVanTextures(), []);
+  const geos = useMemo(() => getShelterGeos(), []);
+  const flameRef = useRef<THREE.Group | null>(null);
+  const beaconRef = useRef<THREE.Sprite | null>(null);
+
+  const signTex =
+    variantId === 'S1' ? sTex.signS1 : variantId === 'S2' ? sTex.signS2 : sTex.signS3;
+
+  useFrame((state) => {
+    const t = state.clock.elapsedTime;
+    if (flameRef.current) {
+      const flick = 0.88 + Math.sin(t * 14) * 0.14 + Math.cos(t * 21) * 0.06;
+      flameRef.current.scale.set(1, flick, 1);
+    }
+    if (beaconRef.current) {
+      const p = 0.5 + 0.5 * Math.sin(t * 6.5);
+      const sc = 1.9 + p * 1.25;
+      beaconRef.current.scale.set(sc, sc, 1);
+    }
+  });
+
+  const isS1 = variantId === 'S1';
+
+  return (
+    <group position={isS1 ? [-36, 0, 14] : [0, 0, 0]}>
+      <mesh position={[0, 0.12, 3.0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+        <planeGeometry args={[36, 28]} />
+        <meshStandardMaterial map={sTex.apronDelivery} roughness={0.93} />
+      </mesh>
+      <mesh position={[0, 2.35, -4.0]} castShadow receiveShadow>
+        <boxGeometry args={[20.0, 4.3, 10.0]} />
+        <meshStandardMaterial map={sTex.brick} roughness={0.9} metalness={0.05} />
+      </mesh>
+      <mesh position={[0, 6.1, -4.0]} castShadow receiveShadow>
+        <boxGeometry args={[20.0, 3.2, 10.0]} />
+        <meshStandardMaterial map={sTex.woodSiding} roughness={0.86} />
+      </mesh>
+      <mesh position={[-7.8, 9.6, -2.2]} castShadow>
+        <boxGeometry args={[1.35, 3.2, 1.35]} />
+        <meshStandardMaterial map={sTex.brick} roughness={0.9} />
+      </mesh>
+      <mesh position={[-12.6, 1.6, -2.5]} castShadow receiveShadow>
+        <boxGeometry args={[4.4, 3.2, 4.8]} />
+        <meshStandardMaterial map={sTex.woodSiding} roughness={0.88} />
+      </mesh>
+      <mesh position={[-12.6, 1.8, -0.05]}>
+        <planeGeometry args={[2.5, 1.2]} />
+        <meshStandardMaterial map={sTex.signPower} roughness={0.6} />
+      </mesh>
+      <mesh position={[13.4, 1.5, 2.8]} castShadow receiveShadow>
+        <boxGeometry args={[3.0, 3.0, 6.4]} />
+        <meshStandardMaterial map={hTex.containerRed} roughness={0.72} metalness={0.35} />
+      </mesh>
+      <mesh position={[-4.6, 6.2, 1.08]}>
+        <planeGeometry args={[7.8, 2.3]} />
+        <meshStandardMaterial map={signTex} roughness={0.6} />
+      </mesh>
+      <mesh position={[4.6, 5.2, 1.08]}>
+        <planeGeometry args={[4.0, 1.4]} />
+        <meshStandardMaterial map={sTex.signDropOff} roughness={0.55} />
+      </mesh>
+      <mesh geometry={geos.concrete} receiveShadow><meshStandardMaterial color="#80868c" roughness={0.88} /></mesh>
+      <mesh geometry={geos.timber} castShadow><meshStandardMaterial color="#5c4230" roughness={0.88} /></mesh>
+      <mesh geometry={geos.roofTin} castShadow receiveShadow><meshStandardMaterial map={hTex.roofTin} roughness={0.72} /></mesh>
+      <mesh geometry={geos.snow}><meshStandardMaterial color="#d5e1ec" roughness={0.94} /></mesh>
+      <mesh geometry={geos.darkMetal} castShadow><meshStandardMaterial color="#24292e" roughness={0.56} metalness={0.76} /></mesh>
+      <mesh geometry={geos.warmWindows}><meshBasicMaterial color="#ffd580" /></mesh>
+      <mesh geometry={geos.fairyBulbs}><meshBasicMaterial color="#ffe89c" /></mesh>
+      <mesh geometry={geos.genYellow} castShadow><meshStandardMaterial color="#eab308" roughness={0.5} metalness={0.3} /></mesh>
+      <mesh geometry={geos.redDrums} castShadow><meshStandardMaterial color="#9f1239" roughness={0.55} metalness={0.4} /></mesh>
+      <mesh geometry={geos.conesOrange} castShadow><meshStandardMaterial color="#f97316" roughness={0.6} /></mesh>
+      {!isS1 && (
+        <mesh geometry={geos.fencePosts}>
+          <meshStandardMaterial color="#7a858d" roughness={0.4} metalness={0.8} />
+        </mesh>
+      )}
+      {FENCE_PANELS.map((fp, fi) => {
+        if (isS1 && (fi < 3 || fi === 4)) return null;
+        return (
+          <mesh key={fi} position={fp.pos} rotation={[0, fp.rotY, 0]}>
+            <planeGeometry args={fp.size} />
+            <meshStandardMaterial map={hTex.chainLink} transparent alphaTest={0.35} side={THREE.DoubleSide} roughness={0.45} />
+          </mesh>
+        );
+      })}
+      {isS1 && <ShelterS1WingDiorama fireOn={fireOn} />}
+      {CATS.map((cat) => (
+        <group key={cat} position={[PAD_OFFSETS[cat], 0.25, 3.2]}>
+          <mesh position={[0, 0.1, 0]} receiveShadow>
+            <boxGeometry args={[2.5, 0.2, 2.2]} />
+            <meshStandardMaterial map={hTex.palletWood} roughness={0.85} />
+          </mesh>
+          {[0, 1].map((bi) => (
+            <mesh
+              key={bi}
+              geometry={geos.bundleCrate}
+              position={[-0.55 + bi * 1.1, 0.56, 0]}
+              castShadow
+              receiveShadow
+            >
+              <meshStandardMaterial map={vTex.bundles[cat]} roughness={0.78} />
+            </mesh>
+          ))}
+        </group>
+      ))}
+      {fireOn && (
+        <>
+          <group position={[-9.6, 1.15, 5.6]}>
+            <group ref={flameRef}>
+              <mesh position={[0, 0.42, 0]}>
+                <coneGeometry args={[0.36, 0.92, 7]} />
+                <meshBasicMaterial color="#ff7700" />
+              </mesh>
+              <mesh position={[0, 0.34, 0]}>
+                <coneGeometry args={[0.22, 0.65, 6]} />
+                <meshBasicMaterial color="#fde047" />
+              </mesh>
+            </group>
+          </group>
+          <mesh position={[-9.6, 0.18, 5.6]} rotation={[-Math.PI / 2, 0, 0]}>
+            <planeGeometry args={[10, 10]} />
+            <meshBasicMaterial map={hTex.sodiumGlow} transparent opacity={0.55} depthWrite={false} />
+          </mesh>
+        </>
+      )}
+      <mesh position={[4.6, 0.18, 3.2]} rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[12, 8]} />
+        <meshBasicMaterial map={hTex.sodiumGlow} transparent opacity={0.38} depthWrite={false} />
+      </mesh>
+      <mesh position={[-7.8, 12.35, -2.2]}>
+        <cylinderGeometry args={[0.24, 0.28, 0.42, 10]} />
+        <meshBasicMaterial color="#f59e0b" />
+      </mesh>
+      <sprite ref={beaconRef} position={[-7.8, 12.45, -2.2]} scale={[2.4, 2.4, 1]}>
+        <spriteMaterial map={hTex.sodiumGlow} transparent opacity={0.85} depthWrite={false} />
+      </sprite>
+    </group>
+  );
+}
 
 /**
  * Shared 60 FPS Emergency Winter Shelter Campuses for S1, S2 & S3.

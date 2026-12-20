@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react';
 import { CATEGORY_COLORS, NODES, type WorldLayout } from '../scene/worldGen';
+import { getShiftEpilogue, LOBBY_STORY_LINES } from '../story/storyContent';
 import { MAX_FOOT_CARGO, MAX_VAN_CARGO, useGameStore } from '../store/gameStore';
 import type { BundleCategory, RoleId } from '../types/game';
 import { MiniMapRadar } from './MiniMapRadar';
+import { ModelViewerModal } from './ModelViewerModal';
+import { RadioDialogue } from './RadioDialogue';
+import { DispatcherDashboard, SupplyDashboard } from './RoleDashboards';
 
 const ROLE_LABELS: Record<RoleId, string> = {
   1: '1 Supply',
@@ -105,6 +109,8 @@ export function HUD({ layout }: { layout: WorldLayout }) {
   const reroutePrompt = useGameStore((s) => s.reroutePrompt);
   const toasts = useGameStore((s) => s.toasts);
   const muted = useGameStore((s) => s.muted);
+  const audioMix = useGameStore((s) => s.audioMix);
+  const setAudioMix = useGameStore((s) => s.setAudioMix);
   const leaderboard = useGameStore((s) => s.leaderboard);
   const hudMetrics = useGameStore((s) => s.hudMetrics);
 
@@ -116,14 +122,15 @@ export function HUD({ layout }: { layout: WorldLayout }) {
   const teleportFreeCam = useGameStore((s) => s.teleportFreeCam);
   const toggleMapExpanded = useGameStore((s) => s.toggleMapExpanded);
   const setMapExpanded = useGameStore((s) => s.setMapExpanded);
+  const mapExpanded = useGameStore((s) => s.mapExpanded);
+  const modelViewerOpen = useGameStore((s) => s.modelViewerOpen);
+  const setModelViewerOpen = useGameStore((s) => s.setModelViewerOpen);
   const toggleMute = useGameStore((s) => s.toggleMute);
   const startOrJoinRoom = useGameStore((s) => s.startOrJoinRoom);
   const regenWorld = useGameStore((s) => s.regenWorld);
   const packBundle = useGameStore((s) => s.packBundle);
   const claimBundle = useGameStore((s) => s.claimBundle);
   const rerouteCarry = useGameStore((s) => s.rerouteCarry);
-  const triggerEvent = useGameStore((s) => s.triggerEvent);
-  const setPriority = useGameStore((s) => s.setPriority);
   const submitScore = useGameStore((s) => s.submitScore);
   const resetToLobby = useGameStore((s) => s.resetToLobby);
 
@@ -132,6 +139,9 @@ export function HUD({ layout }: { layout: WorldLayout }) {
   const [now, setNow] = useState(Date.now());
   const [scoreSubmitted, setScoreSubmitted] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [audioOpen, setAudioOpen] = useState(false);
+  const [storyOpen, setStoryOpen] = useState(false);
+  const [confirmExit, setConfirmExit] = useState(false);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 500);
@@ -147,11 +157,17 @@ export function HUD({ layout }: { layout: WorldLayout }) {
         return;
       }
       if (e.code === 'Escape') {
+        if (useGameStore.getState().modelViewerOpen) {
+          setModelViewerOpen(false);
+          return;
+        }
         if (useGameStore.getState().mapExpanded) {
           setMapExpanded(false);
           return;
         }
         setMenuOpen(false);
+        setAudioOpen(false);
+        setConfirmExit(false);
         return;
       }
       if (k === '4' || k === 'f') {
@@ -216,8 +232,25 @@ export function HUD({ layout }: { layout: WorldLayout }) {
             Frostline Dispatch
           </h1>
           <p className="hud-text-shadow mt-1.5 text-sm text-slate-300">
-            Winter relief logistics · 3:00 shift
+            Winter relief logistics · 5:00 shift
           </p>
+
+          <div className="mt-3">
+            <button
+              type="button"
+              onClick={() => setStoryOpen((prev) => !prev)}
+              className="hud-text-shadow text-[11px] font-medium text-amber-300/90 hover:text-amber-200 transition"
+            >
+              {storyOpen ? 'Hide Story' : 'Why We Drive'}
+            </button>
+            {storyOpen && (
+              <div className="hud-surface mt-2 border-l-2 border-l-amber-400 px-3 py-2.5 space-y-1.5 text-[11.5px] leading-relaxed text-slate-200">
+                {LOBBY_STORY_LINES.map((line, i) => (
+                  <p key={i}>{line}</p>
+                ))}
+              </div>
+            )}
+          </div>
 
           <div className="mt-7 space-y-4 border-t border-slate-400/20 pt-5">
             <div>
@@ -257,17 +290,27 @@ export function HUD({ layout }: { layout: WorldLayout }) {
             </div>
 
             <div className="pt-1 flex items-center justify-between text-xs text-slate-400">
-              <button
-                type="button"
-                onClick={toggleFreeCam}
-                className="hud-text-shadow text-amber-300/90 hover:text-amber-200 border-b border-transparent hover:border-amber-300/60 pb-0.5 transition"
-              >
-                Inspect Map [F]
-              </button>
-              <span className="text-[11px] text-slate-500">WASD · E · Space · M</span>
+              <div className="flex items-center gap-3.5">
+                <button
+                  type="button"
+                  onClick={toggleFreeCam}
+                  className="hud-text-shadow text-amber-300/90 hover:text-amber-200 border-b border-transparent hover:border-amber-300/60 pb-0.5 transition"
+                >
+                  Inspect Map [F]
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModelViewerOpen(true)}
+                  className="hud-text-shadow text-slate-200 hover:text-amber-200 border-b border-transparent hover:border-amber-300/60 pb-0.5 transition"
+                >
+                  View Models
+                </button>
+              </div>
+              <span className="text-[11px] text-slate-500">WASD · E · M</span>
             </div>
           </div>
         </div>
+        <ModelViewerModal />
       </div>
     );
   }
@@ -358,14 +401,27 @@ export function HUD({ layout }: { layout: WorldLayout }) {
           )}
           <button
             type="button"
-            onClick={toggleMute}
-            className="hud-text-shadow text-xs font-medium text-slate-300 hover:text-white transition"
+            onClick={() => {
+              setAudioOpen((prev) => !prev);
+              setMenuOpen(false);
+            }}
+            className={`hud-text-shadow border-b-2 pb-0.5 text-xs font-medium transition ${
+              audioOpen
+                ? 'border-amber-400 text-amber-300'
+                : muted
+                  ? 'border-transparent text-rose-300/85 hover:text-rose-200'
+                  : 'border-transparent text-slate-300 hover:text-white'
+            }`}
+            title="Sound, Music & Ambience Mix"
           >
             {muted ? 'Muted' : 'Audio'}
           </button>
           <button
             type="button"
-            onClick={() => setMenuOpen((prev) => !prev)}
+            onClick={() => {
+              setMenuOpen((prev) => !prev);
+              setAudioOpen(false);
+            }}
             className={`hud-text-shadow border-b-2 pb-0.5 text-xs font-medium transition ${
               menuOpen
                 ? 'border-slate-100 text-white'
@@ -375,6 +431,51 @@ export function HUD({ layout }: { layout: WorldLayout }) {
           >
             Menu
           </button>
+
+          {audioOpen && (
+            <div className="hud-surface absolute right-0 top-7 z-40 w-56 p-3.5 text-xs text-slate-200 shadow-2xl space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] uppercase tracking-[0.14em] text-slate-400">
+                  Alpine Audio
+                </span>
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  className={`border-b pb-0.5 text-[10px] font-semibold uppercase tracking-wider transition ${
+                    muted
+                      ? 'border-rose-400 text-rose-300 hover:text-rose-200'
+                      : 'border-amber-400/70 text-amber-300 hover:text-amber-200'
+                  }`}
+                >
+                  {muted ? 'Unmute' : 'Mute'}
+                </button>
+              </div>
+              {([
+                ['master', 'Master'],
+                ['music', 'Music'],
+                ['ambience', 'Ambience'],
+                ['sfx', 'SFX'],
+              ] as const).map(([key, label]) => (
+                <div key={key} className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] text-slate-300">
+                    <span>{label}</span>
+                    <span className="font-mono tabular-nums text-slate-400">
+                      {Math.round(audioMix[key] * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round(audioMix[key] * 100)}
+                    onChange={(e) => setAudioMix({ [key]: Number(e.target.value) / 100 })}
+                    className="hud-slider"
+                    aria-label={`${label} volume`}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
 
           {menuOpen && (
             <div className="hud-surface absolute right-0 top-7 z-40 w-64 p-3.5 text-xs text-slate-200 shadow-2xl space-y-3.5">
@@ -455,6 +556,51 @@ export function HUD({ layout }: { layout: WorldLayout }) {
                   </div>
                 ))}
               </div>
+
+              {/* Model Viewer & Exit Shift */}
+              <div className="border-t border-slate-400/15 pt-2.5 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setConfirmExit(false);
+                    setModelViewerOpen(true);
+                  }}
+                  className="w-full rounded-[2px] border border-amber-400/45 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-400/15 transition"
+                >
+                  Model Viewer
+                </button>
+                {!confirmExit ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmExit(true)}
+                    className="w-full rounded-[2px] border border-slate-500/35 py-1.5 text-[11px] font-medium text-rose-300 hover:border-rose-400/60 hover:bg-rose-500/10 transition"
+                  >
+                    Exit Shift
+                  </button>
+                ) : (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmExit(false);
+                        setMenuOpen(false);
+                        resetToLobby();
+                      }}
+                      className="rounded-[2px] border border-rose-400/70 bg-rose-500/20 py-1.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/30 transition"
+                    >
+                      Confirm Exit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmExit(false)}
+                      className="rounded-[2px] border border-slate-500/35 py-1.5 text-[11px] text-slate-300 hover:text-white transition"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -503,37 +649,6 @@ export function HUD({ layout }: { layout: WorldLayout }) {
             />
           )}
 
-          {!freeCam && role === 1 && (
-            <div className="pointer-events-auto hud-surface flex flex-wrap items-center justify-center gap-3 px-3.5 py-1.5 text-[11px]">
-              <span className="font-mono tabular-nums text-slate-300">
-                Ready <strong className="text-white">{readyBundles.length}</strong>/10
-                <span className="mx-2 text-slate-600">·</span>
-                Blocked <strong className="text-slate-100">{meta.conflictsAvoided}</strong>
-              </span>
-              <span className="h-3 w-px bg-slate-600/60" />
-              {(
-                [
-                  ['blankets', 'Q Blanket'],
-                  ['jackets', 'W Jacket'],
-                  ['coats', 'E Kids Coat'],
-                ] as Array<[BundleCategory, string]>
-              ).map(([cat, label]) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => void packBundle(cat)}
-                  className="flex items-center gap-1.5 font-medium text-slate-200 hover:text-white transition"
-                >
-                  <span
-                    className="inline-block h-2 w-2"
-                    style={{ backgroundColor: CATEGORY_COLORS[cat] }}
-                  />
-                  + {label}
-                </button>
-              ))}
-            </div>
-          )}
-
           {!freeCam && role === 2 && readyBundles.length > 0 && (
             <div className="pointer-events-auto hud-surface flex flex-wrap items-center justify-center gap-3 px-3.5 py-1.5 text-[11px]">
               {readyBundles.slice(0, 3).map((b) => {
@@ -557,55 +672,6 @@ export function HUD({ layout }: { layout: WorldLayout }) {
                   </button>
                 );
               })}
-            </div>
-          )}
-
-          {!freeCam && role === 3 && (
-            <div className="pointer-events-auto hud-surface flex flex-wrap items-center justify-center gap-3 px-3.5 py-1.5 text-[11px]">
-              {shelters.map((s) => {
-                const active = meta.priorityShelterId === s.id;
-                const urgent = s.status === 'critical' || s.warmth < 35;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => void setPriority(s.id)}
-                    className={`flex items-center gap-1.5 border-b-2 pb-0.5 transition ${
-                      active
-                        ? 'border-rose-400 font-semibold text-white'
-                        : 'border-transparent font-medium text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <span>{s.name.split(' ')[0]}</span>
-                    <span
-                      className={`font-mono tabular-nums text-[10px] ${
-                        s.status === 'full'
-                          ? 'text-emerald-300'
-                          : urgent
-                            ? 'text-rose-300'
-                            : 'text-slate-400'
-                      }`}
-                    >
-                      {s.warmth}%
-                    </span>
-                  </button>
-                );
-              })}
-              <span className="h-3 w-px bg-slate-600/60" />
-              <button
-                type="button"
-                onClick={() => void triggerEvent('WALKIN_FULL')}
-                className="font-medium text-slate-300 hover:text-emerald-300 transition"
-              >
-                Walk-In Full
-              </button>
-              <button
-                type="button"
-                onClick={() => void triggerEvent('COLD_WAVE')}
-                className="font-medium text-slate-300 hover:text-rose-300 transition"
-              >
-                Cold Wave
-              </button>
             </div>
           )}
         </div>
@@ -695,6 +761,16 @@ export function HUD({ layout }: { layout: WorldLayout }) {
         </div>
       </div>
 
+      {/* Right-Side Role Operational Dashboards (Supply / Dispatcher) */}
+      {!freeCam && !mapExpanded && !modelViewerOpen && meta.status === 'active' && role === 1 && <SupplyDashboard />}
+      {!freeCam && !mapExpanded && !modelViewerOpen && meta.status === 'active' && role === 3 && <DispatcherDashboard />}
+
+      {/* Radio Comms Dialogue Card (Bottom-Left above minimap) */}
+      <RadioDialogue />
+
+      {/* 3D Model Viewer / Inspector Modal */}
+      {modelViewerOpen && <ModelViewerModal />}
+
       {/* Minimal Floating Tire Repair Ring */}
       {hudMetrics.repairPct > 0 && (
         <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
@@ -757,6 +833,15 @@ export function HUD({ layout }: { layout: WorldLayout }) {
               Shift Complete
             </div>
             <h2 className="mt-1 text-2xl font-semibold text-slate-50">Winter Relief Summary</h2>
+            <p className="mt-2.5 border-l-2 border-l-amber-400/80 pl-3 text-xs leading-relaxed text-slate-300">
+              {getShiftEpilogue(
+                totalDeliveries,
+                shelters.length > 0
+                  ? Math.round(shelters.reduce((sum, s) => sum + s.warmth, 0) / shelters.length)
+                  : 0,
+                meta.coldWaveActive,
+              )}
+            </p>
 
             <div className="mt-5 grid grid-cols-3 border-y border-slate-400/20 py-3.5 text-center">
               <div>
