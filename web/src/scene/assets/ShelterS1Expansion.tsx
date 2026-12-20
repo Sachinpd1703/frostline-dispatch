@@ -264,6 +264,111 @@ function shortestAngleLerp(c: number, t: number, a: number): number {
  * Expanded East & North Pine Ridge Sanctuary Wing for Shelter S1 (52, -352).
  * Zero extra real PointLights; merged material buckets; 6 extra stateful NPCs.
  */
+/**
+ * Reusable standalone S1 Pine Ridge Sanctuary expansion wing for the 3D Model Viewer.
+ * Reuses the exact cached merged geometries and textures from the live game.
+ */
+export function ShelterS1WingDiorama({ fireOn = true }: { fireOn?: boolean }) {
+  const sTex = useMemo(() => getShelterTextures(), []);
+  const hTex = useMemo(() => getHubTextures(), []);
+  const geos = useMemo(() => getWingGeos(), []);
+  const diningSign = useMemo(() => makeDiningSignTex(), []);
+  const crossTex = useMemo(() => makeCrossTex(), []);
+  const flameRef = useRef<THREE.Group | null>(null);
+
+  useFrame((state) => {
+    const fl = flameRef.current;
+    if (fl) {
+      const t = state.clock.elapsedTime;
+      fl.scale.set(1, 0.9 + Math.sin(t * 13) * 0.14 + Math.cos(t * 20) * 0.06, 1);
+    }
+  });
+
+  return (
+    <group>
+      <mesh position={[56, 0.08, -19]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+        <planeGeometry args={[80, 86]} />
+        <meshStandardMaterial color="#b4c6d9" roughness={0.94} />
+      </mesh>
+      <mesh position={[0, 0.08, -38]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+        <planeGeometry args={[36, 48]} />
+        <meshStandardMaterial color="#b4c6d9" roughness={0.94} />
+      </mesh>
+      <mesh position={[39, 0.12, 16]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+        <planeGeometry args={[62, 8]} />
+        <meshStandardMaterial color="#2f3b4c" roughness={0.88} />
+      </mesh>
+      <mesh position={[54, 0.12, -16]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+        <planeGeometry args={[92, 6]} />
+        <meshStandardMaterial color="#2f3b4c" roughness={0.88} />
+      </mesh>
+      <mesh position={[38, 3.3, -28]} castShadow receiveShadow>
+        <boxGeometry args={[20, 6.6, 10]} />
+        <meshStandardMaterial map={sTex.woodSiding} roughness={0.86} />
+      </mesh>
+      <mesh position={[68, 2.2, -26]} castShadow receiveShadow>
+        <boxGeometry args={[22, 4.4, 12]} />
+        <meshStandardMaterial map={sTex.brick} roughness={0.9} />
+      </mesh>
+      <mesh position={[68, 5.9, -26]} castShadow receiveShadow>
+        <boxGeometry args={[22, 3.0, 12]} />
+        <meshStandardMaterial map={sTex.woodSiding} roughness={0.86} />
+      </mesh>
+      <mesh position={[68, 6.2, -19.9]}>
+        <planeGeometry args={[12.5, 2.3]} />
+        <meshStandardMaterial map={diningSign} roughness={0.6} />
+      </mesh>
+      <mesh position={[36, 2.2, 4]} castShadow receiveShadow>
+        <cylinderGeometry args={[4.4, 6.4, 4.4, 4]} />
+        <meshStandardMaterial color="#e2e8f0" emissive="#fef3c7" emissiveIntensity={0.22} roughness={0.88} />
+      </mesh>
+      <mesh position={[36, 2.4, 8.65]}>
+        <planeGeometry args={[2.1, 2.1]} />
+        <meshBasicMaterial map={crossTex} />
+      </mesh>
+      <mesh position={[74, 3.0, 4]} castShadow receiveShadow>
+        <boxGeometry args={[16, 6.0, 10]} />
+        <meshStandardMaterial map={sTex.woodSiding} color="#8f7259" roughness={0.88} />
+      </mesh>
+      {fireOn && (
+        <>
+          <group position={[54, 0.75, -8]}>
+            <group ref={flameRef}>
+              <mesh position={[0, 0.55, 0]}><coneGeometry args={[0.7, 1.35, 7]} /><meshBasicMaterial color="#ff7700" /></mesh>
+              <mesh position={[0, 0.44, 0]}><coneGeometry args={[0.42, 0.95, 6]} /><meshBasicMaterial color="#fde047" /></mesh>
+            </group>
+          </group>
+          <mesh position={[54, 0.16, -8]} rotation={[-Math.PI / 2, 0, 0]}>
+            <planeGeometry args={[16, 16]} />
+            <meshBasicMaterial map={hTex.sodiumGlow} transparent opacity={0.55} depthWrite={false} />
+          </mesh>
+        </>
+      )}
+      <mesh geometry={geos.concrete} receiveShadow><meshStandardMaterial color="#80868c" roughness={0.88} /></mesh>
+      <mesh geometry={geos.timber} castShadow><meshStandardMaterial color="#5c4230" roughness={0.88} /></mesh>
+      <mesh geometry={geos.snow}><meshStandardMaterial color="#d5e1ec" roughness={0.94} /></mesh>
+      <mesh geometry={geos.darkMetal} castShadow><meshStandardMaterial color="#24292e" roughness={0.56} metalness={0.76} /></mesh>
+      <mesh geometry={geos.warmWindows}><meshBasicMaterial color="#ffd580" /></mesh>
+      <mesh geometry={geos.floodHeads}><meshBasicMaterial color="#ffb84d" /></mesh>
+      <mesh geometry={geos.pineFoliage} castShadow><meshLambertMaterial color="#165b33" flatShading /></mesh>
+      <mesh geometry={geos.pineSnow}><meshLambertMaterial color="#dbeafe" flatShading /></mesh>
+      <mesh geometry={geos.fencePosts}><meshStandardMaterial color="#7a858d" roughness={0.4} metalness={0.8} /></mesh>
+      {S1_FENCE_PANELS.map((fp, i) => (
+        <mesh key={i} position={fp.pos} rotation={[0, fp.rotY, 0]}>
+          <planeGeometry args={fp.size} />
+          <meshStandardMaterial map={hTex.chainLink} transparent alphaTest={0.35} side={THREE.DoubleSide} roughness={0.45} />
+        </mesh>
+      ))}
+      {S1_FLOODS.map(([lx, lz], i) => (
+        <mesh key={i} position={[lx, 0.17, lz]} rotation={[-Math.PI / 2, 0, 0]}>
+          <planeGeometry args={[24, 24]} />
+          <meshBasicMaterial map={hTex.sodiumGlow} transparent opacity={0.36} depthWrite={false} />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
 export function ShelterS1Expansion() {
   const sTex = useMemo(() => getShelterTextures(), []);
   const hTex = useMemo(() => getHubTextures(), []);
