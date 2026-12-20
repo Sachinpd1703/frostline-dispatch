@@ -24,6 +24,11 @@ Deadline: **Sunday, Dec 20, 2026 at 23:59 IST**
 ## Phase 4: Verification, Polish & Deployment
 - [x] Run `npm run build` on `backend/` and `web/`
 - [x] Run concurrency test (`test-concurrency.mjs`)
+- [x] Add Free Cam map inspector (`[4]` / `[F]`) + Cozy Alpine Night procedural map overhaul (textures, river, roads, bridges, 4 building archetypes, landmarks, 3-tier pines, birches, hills, aurora sky dome, tracking shadow camera)
+- [x] Reference-accurate `A1–F6` map rebuild (synced `S1/S2/S3` in backend + client, auto-derived bridges, ~230 road-aligned buildings + OBB colliders, perpendicular arm streetlights, `H0` piers) + GTA rotating minimap, `[M]` full interactive map & 2D/3D Dijkstra GPS ribbon
+- [x] Road network v2 (`2×2` baked `1024px` smooth road tiles, 6 highway exits w/ barricades, `C1` roundabout, off-road `S1/S2/S3` shelters, trimmed bridges, Lambert/shadow 60 FPS optimization pass)
+- [x] Razor-sharp repeating procedural 3D roads + zero-flicker trimmed junctions + Full Drivable 3D Heightfield Terrain (carved river gorge, arched bridges, Pine Ridge overlook, stone foundation skirts, 2-ring alpine mountains, contact AO, van pitch/roll & slope gravity)
+- [x] Clean road topology audit (`0` river clips, `0` `<45°` forks, `0` shelter overlaps), chord-flush junction pads, `C1` roundabout T-flares, stone bridge abutment collars, and cobble `S1/S2/S3` shelter courtyards
 - [ ] Verify 60 FPS in browser & test two-tab race condition
 - [ ] Deploy backend to AWS & frontend to AWS Amplify Hosting
 - [ ] Record <3-min YouTube demo, update `README.md`, submit before midnight IST

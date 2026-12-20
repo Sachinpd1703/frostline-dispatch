@@ -1,136 +1,724 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { liveSim } from '../scene/liveSim';
-import { NODES, RING_SAMPLES, RIVER_SAMPLES, ROAD_EDGES, WORLD_HALF } from '../scene/worldGen';
+import { findRoadPath, resolveGpsTarget } from '../scene/navigation';
+import {
+  BRIDGE_DEFS,
+  EXIT_HIGHWAYS,
+  NODES,
+  PIER_DEFS,
+  RIVER_SAMPLES,
+  ROAD_EDGES,
+  ROUNDABOUT_C1,
+  SHELTER_PLAZAS,
+  WORLD_HALF,
+  type WorldLayout,
+} from '../scene/worldGen';
 import { useGameStore } from '../store/gameStore';
 
-const SIZE = 144;
-const w2m = (wx: number, wz: number): [number, number] => [
-  ((wx + WORLD_HALF) / 1200) * SIZE,
-  ((wz + WORLD_HALF) / 1200) * SIZE,
+const RADAR_SIZE = 172;
+const FULL_SIZE = 600;
+const RADAR_VIEW_WORLD = 285;
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 4;
+
+const w2c = (wx: number, wz: number, size: number): [number, number] => [
+  ((wx + WORLD_HALF) / (WORLD_HALF * 2)) * size,
+  ((wz + WORLD_HALF) / (WORLD_HALF * 2)) * size,
 ];
 
-export function MiniMapRadar() {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+/** Builds a smooth closed polygon ribbon from variable-width river samples (no scalloped segments!). */
+function traceRiverPolygon(ctx: CanvasRenderingContext2D, size: number, extraWidth: number) {
+  const scale = size / (WORLD_HALF * 2);
+  const left: Array<[number, number]> = [];
+  const right: Array<[number, number]> = [];
+
+  for (let i = 0; i < RIVER_SAMPLES.length; i++) {
+    const prev = RIVER_SAMPLES[Math.max(0, i - 1)];
+    const curr = RIVER_SAMPLES[i];
+    const next = RIVER_SAMPLES[Math.min(RIVER_SAMPLES.length - 1, i + 1)];
+    const dx = next.x - prev.x;
+    const dz = next.z - prev.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const nx = -dz / len;
+    const nz = dx / len;
+    const hw = (curr.width + extraWidth) * 0.5;
+    left.push(w2c(curr.x + nx * hw, curr.z + nz * hw, size));
+    right.push(w2c(curr.x - nx * hw, curr.z - nz * hw, size));
+  }
+
+  ctx.beginPath();
+  left.forEach(([x, y], i) => {
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  for (let i = right.length - 1; i >= 0; i--) {
+    ctx.lineTo(right[i][0], right[i][1]);
+  }
+  ctx.closePath();
+  void scale;
+}
+
+function renderStaticTown(layout: WorldLayout, size: number): HTMLCanvasElement {
+  const off = document.createElement('canvas');
+  off.width = size;
+  off.height = size;
+  const ctx = off.getContext('2d')!;
+  const scale = size / (WORLD_HALF * 2);
+
+  // Dark-alpine terrain base
+  ctx.fillStyle = '#0d1627';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle A1-F6 reference grid lines
+  ctx.strokeStyle = 'rgba(148,163,184,0.06)';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 6; i++) {
+    const p = (i / 6) * size;
+    ctx.beginPath();
+    ctx.moveTo(p, 0);
+    ctx.lineTo(p, size);
+    ctx.moveTo(0, p);
+    ctx.lineTo(size, p);
+    ctx.stroke();
+  }
+
+  // Smooth two-pass river polygons (clean shoreline, zero banding/ribs!)
+  traceRiverPolygon(ctx, size, 12);
+  ctx.fillStyle = '#1e3a5f';
+  ctx.fill();
+
+  traceRiverPolygon(ctx, size, 0);
+  ctx.fillStyle = '#0284c7';
+  ctx.fill();
+
+  // Cobblestone plazas (C1, M1, H0, S1, S2, S3)
+  ctx.fillStyle = 'rgba(148,163,184,0.22)';
+  for (const [k, r] of [
+    ['C1', 42],
+    ['M1', 32],
+    ['H0', 34],
+  ] as const) {
+    const [px, py] = w2c(NODES[k].x, NODES[k].z, size);
+    ctx.beginPath();
+    ctx.arc(px, py, r * scale, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = 'rgba(203,213,225,0.28)';
+  for (const sp of SHELTER_PLAZAS) {
+    const [px, py] = w2c(sp.x, sp.z, size);
+    ctx.beginPath();
+    ctx.arc(px, py, sp.r * scale, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // H0 Riverfront dock piers
+  ctx.fillStyle = '#927963';
+  for (const pd of PIER_DEFS) {
+    const [px, py] = w2c(pd.x, pd.z, size);
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(-pd.rot);
+    ctx.fillRect((-pd.w * scale) / 2, (-pd.len * scale) / 2, pd.w * scale, pd.len * scale);
+    ctx.restore();
+  }
+
+  // Road shoulders (including 6 exit highways & C1 roundabout!)
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const e of ROAD_EDGES) {
+    if (e.isRoundabout) continue;
+    const [x1, y1] = w2c(NODES[e.a].x, NODES[e.a].z, size);
+    const [x2, y2] = w2c(NODES[e.b].x, NODES[e.b].z, size);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = (e.w + 3) * scale;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  }
+  for (const hw of EXIT_HIGHWAYS) {
+    const [x0, y0] = w2c(hw.pts[0].x, hw.pts[0].z, size);
+    const [x1, y1] = w2c(hw.pts[1].x, hw.pts[1].z, size);
+    const [x2, y2] = w2c(hw.pts[2].x, hw.pts[2].z, size);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = (hw.w + 3) * scale;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo(x1, y1, x2, y2);
+    ctx.stroke();
+  }
+  const [rcx, rcy] = w2c(ROUNDABOUT_C1.x, ROUNDABOUT_C1.z, size);
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = (ROUNDABOUT_C1.width + 3) * scale;
+  ctx.beginPath();
+  ctx.arc(rcx, rcy, ROUNDABOUT_C1.radius * scale, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Road asphalt lanes
+  for (const e of ROAD_EDGES) {
+    if (e.isRoundabout) continue;
+    const [x1, y1] = w2c(NODES[e.a].x, NODES[e.a].z, size);
+    const [x2, y2] = w2c(NODES[e.b].x, NODES[e.b].z, size);
+    ctx.strokeStyle = e.isBridge ? '#64748b' : '#475569';
+    ctx.lineWidth = Math.max(1.8, e.w * scale);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  }
+  for (const hw of EXIT_HIGHWAYS) {
+    const [x0, y0] = w2c(hw.pts[0].x, hw.pts[0].z, size);
+    const [x1, y1] = w2c(hw.pts[1].x, hw.pts[1].z, size);
+    const [x2, y2] = w2c(hw.pts[2].x, hw.pts[2].z, size);
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = Math.max(1.8, hw.w * scale);
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo(x1, y1, x2, y2);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = ROUNDABOUT_C1.width * scale;
+  ctx.beginPath();
+  ctx.arc(rcx, rcy, ROUNDABOUT_C1.radius * scale, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // All ~230 rotated building footprints
+  for (const b of layout.buildings) {
+    const [bx, by] = w2c(b.x, b.z, size);
+    ctx.save();
+    ctx.translate(bx, by);
+    ctx.rotate(-b.rotY);
+    ctx.fillStyle =
+      b.archetype === 'shop'
+        ? 'rgba(251,191,36,0.34)'
+        : b.archetype === 'midrise'
+          ? 'rgba(148,163,184,0.45)'
+          : b.archetype === 'industrial'
+            ? 'rgba(56,189,248,0.30)'
+            : 'rgba(203,213,225,0.38)';
+    ctx.fillRect((-b.w * scale) / 2, (-b.d * scale) / 2, b.w * scale, b.d * scale);
+    ctx.restore();
+  }
+
+  // Bridge outlines
+  for (const bd of BRIDGE_DEFS) {
+    const [bx, by] = w2c(bd.x, bd.z, size);
+    ctx.save();
+    ctx.translate(bx, by);
+    ctx.rotate(-bd.rot);
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect((-bd.w * scale) / 2, (-bd.len * scale) / 2, bd.w * scale, bd.len * scale);
+    ctx.restore();
+  }
+
+  // H0 Hub dot
+  const [hx, hy] = w2c(NODES.H0.x, NODES.H0.z, size);
+  ctx.fillStyle = '#22d3ee';
+  ctx.beginPath();
+  ctx.arc(hx, hy, 5.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  return off;
+}
+
+function clampPan(panX: number, panY: number, zoom: number): [number, number] {
+  const maxOffset = ((zoom - 1) * FULL_SIZE) / 2;
+  return [
+    Math.max(-maxOffset, Math.min(maxOffset, panX)),
+    Math.max(-maxOffset, Math.min(maxOffset, panY)),
+  ];
+}
+
+export function MiniMapRadar({ layout }: { layout: WorldLayout }) {
+  const radarCanvasRef = useRef<HTMLCanvasElement>(null);
+  const fullCanvasRef = useRef<HTMLCanvasElement>(null);
+
   const district = useGameStore((s) => s.hudMetrics.district);
   const mode = useGameStore((s) => s.mode);
+  const mapExpanded = useGameStore((s) => s.mapExpanded);
+  const toggleMapExpanded = useGameStore((s) => s.toggleMapExpanded);
+  const customWaypoint = useGameStore((s) => s.customWaypoint);
+  const setCustomWaypoint = useGameStore((s) => s.setCustomWaypoint);
+  const clearCustomWaypoint = useGameStore((s) => s.clearCustomWaypoint);
 
-  // Pre-render static river, ring road, arterials, and H0 once
-  const bgCanvas = useMemo(() => {
-    const off = document.createElement('canvas');
-    off.width = SIZE;
-    off.height = SIZE;
-    const ctx = off.getContext('2d')!;
-    ctx.fillStyle = '#090e1a';
-    ctx.fillRect(0, 0, SIZE, SIZE);
+  const [navText, setNavText] = useState('');
+  const [navColor, setNavColor] = useState('#22d3ee');
+  const [zoomUi, setZoomUi] = useState(1);
 
-    // River
-    ctx.strokeStyle = '#0284c7';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    RIVER_SAMPLES.forEach((p, i) => {
-      const [x, y] = w2m(p.x, p.z);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
+  // Full map pan/zoom kept in ref so 12Hz redraws stay buttery smooth
+  const viewRef = useRef({ zoom: 1, panX: 0, panY: 0, dragging: false, moved: false, lastX: 0, lastY: 0 });
 
-    // Ring road
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    RING_SAMPLES.forEach((p, i) => {
-      const [x, y] = w2m(p.x, p.z);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.closePath();
-    ctx.stroke();
+  const bgCanvas = useMemo(() => renderStaticTown(layout, FULL_SIZE), [layout]);
 
-    // Arterial edges
-    ROAD_EDGES.forEach((e) => {
-      const [x1, y1] = w2m(NODES[e.a].x, NODES[e.a].z);
-      const [x2, y2] = w2m(NODES[e.b].x, NODES[e.b].z);
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
-      ctx.stroke();
-    });
+  const applyZoom = (nextZoom: number, pivotCanvasX = FULL_SIZE / 2, pivotCanvasY = FULL_SIZE / 2) => {
+    const v = viewRef.current;
+    const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, nextZoom));
+    if (clamped === v.zoom) return;
+    const ratio = clamped / v.zoom;
+    const cx = FULL_SIZE / 2;
+    const cy = FULL_SIZE / 2;
+    const nextPanX = (v.panX + (cx - pivotCanvasX)) * ratio - (cx - pivotCanvasX);
+    const nextPanY = (v.panY + (cy - pivotCanvasY)) * ratio - (cy - pivotCanvasY);
+    const [cpX, cpY] = clampPan(nextPanX, nextPanY, clamped);
+    v.zoom = clamped;
+    v.panX = cpX;
+    v.panY = cpY;
+    setZoomUi(Math.round(clamped * 10) / 10);
+  };
 
-    // H0 Hub
-    const [hx, hy] = w2m(NODES.H0.x, NODES.H0.z);
-    ctx.fillStyle = '#22d3ee';
-    ctx.beginPath();
-    ctx.arc(hx, hy, 4, 0, Math.PI * 2);
-    ctx.fill();
-    return off;
-  }, []);
+  const resetView = () => {
+    viewRef.current.zoom = 1;
+    viewRef.current.panX = 0;
+    viewRef.current.panY = 0;
+    setZoomUi(1);
+  };
 
   useEffect(() => {
     const id = setInterval(() => {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      ctx.drawImage(bgCanvas, 0, 0);
-
       const state = useGameStore.getState();
-
-      // Shelters
-      for (const s of state.shelters) {
-        const [sx, sy] = w2m(s.x, s.z);
-        ctx.fillStyle = s.status === 'full' ? '#22c55e' : s.status === 'critical' || s.warmth < 35 ? '#f43f5e' : '#f59e0b';
-        ctx.beginPath();
-        ctx.arc(sx, sy, 3.8, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Dropped bundles
-      for (const d of liveSim.droppedBundles) {
-        const [dx, dy] = w2m(d.x, d.z);
-        ctx.fillStyle = '#fde047';
-        ctx.fillRect(dx - 2, dy - 2, 4, 4);
-      }
-
-      // Winter Chors
-      for (const c of liveSim.chors) {
-        const [cx, cy] = w2m(c.x, c.z);
-        ctx.fillStyle = '#c084fc';
-        ctx.beginPath();
-        ctx.arc(cx, cy, 2.8, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Remote players
-      for (const p of state.players) {
-        if (p.id === state.playerId) continue;
-        const [rx, ry] = w2m(p.x, p.z);
-        ctx.fillStyle = '#a855f7';
-        ctx.beginPath();
-        ctx.arc(rx, ry, 2.8, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Local player
       const pxWorld = state.mode === 'driving' ? liveSim.vanX : liveSim.walkerX;
       const pzWorld = state.mode === 'driving' ? liveSim.vanZ : liveSim.walkerZ;
-      const [px, py] = w2m(pxWorld, pzWorld);
-      ctx.fillStyle = '#38bdf8';
-      ctx.beginPath();
-      ctx.arc(px, py, 3.6, 0, Math.PI * 2);
-      ctx.fill();
-    }, 66);
+      const heading = state.mode === 'driving' ? liveSim.vanAngle : liveSim.walkerAngle;
+
+      const target = resolveGpsTarget({
+        customWaypoint: state.customWaypoint,
+        vanCargo: state.vanCargo,
+        footCargo: state.footCargo,
+        shelters: state.shelters,
+      });
+
+      const gps = target ? findRoadPath(pxWorld, pzWorld, target.x, target.z) : null;
+      if (target && gps) {
+        setNavText(`${Math.round(gps.distance)}m → ${target.label}`);
+        setNavColor(target.color);
+      } else {
+        setNavText('');
+      }
+
+      // 1) Compact GTA Heading-Up Rotating Radar
+      const radar = radarCanvasRef.current;
+      if (radar) {
+        const ctx = radar.getContext('2d')!;
+        const half = RADAR_SIZE / 2;
+        const pxPerWorld = half / RADAR_VIEW_WORLD;
+
+        ctx.save();
+        ctx.clearRect(0, 0, RADAR_SIZE, RADAR_SIZE);
+        ctx.fillStyle = '#090f1d';
+        ctx.fillRect(0, 0, RADAR_SIZE, RADAR_SIZE);
+
+        ctx.translate(half, half + 10);
+        ctx.rotate(heading);
+        ctx.scale(pxPerWorld, pxPerWorld);
+        ctx.translate(-pxWorld, -pzWorld);
+
+        ctx.drawImage(bgCanvas, -WORLD_HALF, -WORLD_HALF, WORLD_HALF * 2, WORLD_HALF * 2);
+
+        if (gps && target && gps.points.length > 1) {
+          ctx.strokeStyle = target.color;
+          ctx.lineWidth = 10;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.globalAlpha = 0.88;
+          ctx.beginPath();
+          gps.points.forEach((pt, i) => {
+            if (i === 0) ctx.moveTo(pt.x, pt.z);
+            else ctx.lineTo(pt.x, pt.z);
+          });
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+        }
+
+        for (const s of state.shelters) {
+          ctx.fillStyle = s.status === 'full' ? '#22c55e' : s.status === 'critical' || s.warmth < 35 ? '#f43f5e' : '#f59e0b';
+          ctx.beginPath();
+          ctx.arc(s.x, s.z, 12, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        if (state.customWaypoint) {
+          ctx.fillStyle = '#c084fc';
+          ctx.beginPath();
+          ctx.arc(state.customWaypoint.x, state.customWaypoint.z, 12, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 3;
+          ctx.stroke();
+        }
+
+        ctx.fillStyle = '#fde047';
+        for (const d of liveSim.droppedBundles) {
+          ctx.fillRect(d.x - 6, d.z - 6, 12, 12);
+        }
+
+        ctx.fillStyle = '#c084fc';
+        for (const c of liveSim.chors) {
+          ctx.beginPath();
+          ctx.arc(c.x, c.z, 9, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.fillStyle = '#a855f7';
+        for (const p of state.players) {
+          if (p.id === state.playerId) continue;
+          ctx.beginPath();
+          ctx.arc(p.x, p.z, 10, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.restore();
+
+        // Orbiting North indicator badge
+        const nAngle = heading - Math.PI / 2;
+        const cnx = Math.max(10, Math.min(RADAR_SIZE - 10, half + Math.cos(nAngle) * (half - 11)));
+        const cny = Math.max(10, Math.min(RADAR_SIZE - 10, half + 10 + Math.sin(nAngle) * (half - 11)));
+        ctx.fillStyle = 'rgba(15,23,42,0.92)';
+        ctx.beginPath();
+        ctx.arc(cnx, cny, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 9px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('N', cnx, cny + 0.5);
+
+        // Centered directional player chevron
+        ctx.save();
+        ctx.translate(half, half + 10);
+        ctx.fillStyle = '#38bdf8';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(0, -8);
+        ctx.lineTo(6, 6);
+        ctx.lineTo(0, 3);
+        ctx.lineTo(-6, 6);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 2) Expanded Zoomable/Pannable North-Up Full Map
+      const full = fullCanvasRef.current;
+      if (state.mapExpanded && full) {
+        const ctx = full.getContext('2d')!;
+        const v = viewRef.current;
+        const invZ = 1 / v.zoom;
+
+        ctx.save();
+        ctx.fillStyle = '#0d1627';
+        ctx.fillRect(0, 0, FULL_SIZE, FULL_SIZE);
+
+        ctx.translate(FULL_SIZE / 2 + v.panX, FULL_SIZE / 2 + v.panY);
+        ctx.scale(v.zoom, v.zoom);
+        ctx.translate(-FULL_SIZE / 2, -FULL_SIZE / 2);
+
+        ctx.drawImage(bgCanvas, 0, 0);
+
+        // Hazards
+        for (const ic of layout.icePatches) {
+          const [ix, iy] = w2c(ic.x, ic.z, FULL_SIZE);
+          ctx.fillStyle = 'rgba(56,189,248,0.28)';
+          ctx.beginPath();
+          ctx.arc(ix, iy, ic.r * (FULL_SIZE / 1200), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#f97316';
+        for (const sp of layout.spikeHazards) {
+          const [sx, sy] = w2c(sp.x, sp.z, FULL_SIZE);
+          const s = 4.5 * Math.max(0.55, invZ);
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - s);
+          ctx.lineTo(sx + s, sy + s);
+          ctx.lineTo(sx - s, sy + s);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // District Labels (kept readable across zoom levels)
+        ctx.font = `bold ${Math.round(11 * Math.max(0.5, invZ))}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(226,232,240,0.82)';
+        const labels: Array<[string, number, number]> = [
+          ['PINE RIDGE', -120, -340],
+          ['OLD MARKET', -255, -110],
+          ['CIVIC SQUARE', 225, -120],
+          ['RESIDENTIAL', 300, 375],
+          ['INDUSTRIAL HUB', -195, 385],
+        ];
+        for (const [text, wx, wz] of labels) {
+          const [lx, ly] = w2c(wx, wz, FULL_SIZE);
+          ctx.fillText(text, lx, ly);
+        }
+
+        // Live GPS route polyline (only on 2D map!)
+        if (gps && target && gps.points.length > 1) {
+          ctx.strokeStyle = target.color;
+          ctx.lineWidth = Math.max(2.2, 4.5 * invZ);
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          gps.points.forEach((pt, i) => {
+            const [gx, gy] = w2c(pt.x, pt.z, FULL_SIZE);
+            if (i === 0) ctx.moveTo(gx, gy);
+            else ctx.lineTo(gx, gy);
+          });
+          ctx.stroke();
+        }
+
+        // Shelters with labels
+        ctx.font = `bold ${Math.round(10 * Math.max(0.55, invZ))}px sans-serif`;
+        const markerR = 7 * Math.max(0.55, invZ);
+        for (const s of state.shelters) {
+          const [sx, sy] = w2c(s.x, s.z, FULL_SIZE);
+          ctx.fillStyle = s.status === 'full' ? '#22c55e' : s.status === 'critical' || s.warmth < 35 ? '#f43f5e' : '#f59e0b';
+          ctx.beginPath();
+          ctx.arc(sx, sy, markerR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = 2 * Math.max(0.55, invZ);
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(s.name.split(' ')[0], sx, sy - markerR - 4 * Math.max(0.55, invZ));
+        }
+
+        // H0 Hub label
+        const [hx, hy] = w2c(NODES.H0.x, NODES.H0.z, FULL_SIZE);
+        ctx.fillStyle = '#22d3ee';
+        ctx.beginPath();
+        ctx.arc(hx, hy, markerR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ecfeff';
+        ctx.fillText('H0 HUB', hx, hy - markerR - 4 * Math.max(0.55, invZ));
+
+        // Custom Waypoint Pin
+        if (state.customWaypoint) {
+          const [wx, wy] = w2c(state.customWaypoint.x, state.customWaypoint.z, FULL_SIZE);
+          ctx.fillStyle = '#c084fc';
+          ctx.beginPath();
+          ctx.arc(wx, wy, markerR * 1.05, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2 * Math.max(0.55, invZ);
+          ctx.stroke();
+          ctx.fillStyle = '#f3e8ff';
+          ctx.fillText('PIN', wx, wy - markerR - 5 * Math.max(0.55, invZ));
+        }
+
+        // Winter Chors
+        ctx.fillStyle = '#c084fc';
+        for (const c of liveSim.chors) {
+          const [cx, cy] = w2c(c.x, c.z, FULL_SIZE);
+          ctx.beginPath();
+          ctx.arc(cx, cy, 4.5 * Math.max(0.55, invZ), 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Local player rotated chevron
+        const [px, py] = w2c(pxWorld, pzWorld, FULL_SIZE);
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(-heading);
+        ctx.scale(Math.max(0.55, invZ), Math.max(0.55, invZ));
+        ctx.fillStyle = '#38bdf8';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(0, -9);
+        ctx.lineTo(6, 7);
+        ctx.lineTo(0, 3);
+        ctx.lineTo(-6, 7);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.restore();
+      }
+    }, 80);
 
     return () => clearInterval(id);
-  }, [bgCanvas]);
+  }, [bgCanvas, layout]);
+
+  const screenToCanvas = (e: React.MouseEvent<HTMLCanvasElement>): [number, number] => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    return [
+      ((e.clientX - rect.left) / rect.width) * FULL_SIZE,
+      ((e.clientY - rect.top) / rect.height) * FULL_SIZE,
+    ];
+  };
+
+  const handleFullWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const [cx, cy] = screenToCanvas(e);
+    const factor = e.deltaY > 0 ? 0.84 : 1.2;
+    applyZoom(viewRef.current.zoom * factor, cx, cy);
+  };
+
+  const handleFullMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0) return;
+    const v = viewRef.current;
+    v.dragging = true;
+    v.moved = false;
+    v.lastX = e.clientX;
+    v.lastY = e.clientY;
+  };
+
+  const handleFullMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const v = viewRef.current;
+    if (!v.dragging) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const dx = ((e.clientX - v.lastX) / rect.width) * FULL_SIZE;
+    const dy = ((e.clientY - v.lastY) / rect.height) * FULL_SIZE;
+    if (Math.hypot(e.clientX - v.lastX, e.clientY - v.lastY) > 3) v.moved = true;
+    v.lastX = e.clientX;
+    v.lastY = e.clientY;
+    const [cpX, cpY] = clampPan(v.panX + dx, v.panY + dy, v.zoom);
+    v.panX = cpX;
+    v.panY = cpY;
+  };
+
+  const handleFullMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const v = viewRef.current;
+    const wasDrag = v.moved;
+    v.dragging = false;
+    v.moved = false;
+    if (wasDrag || e.button !== 0) return;
+
+    // Regular click drops custom GPS waypoint in world coordinates (accounting for zoom + pan!)
+    const [cx, cy] = screenToCanvas(e);
+    const mapX = (cx - FULL_SIZE / 2 - v.panX) / v.zoom + FULL_SIZE / 2;
+    const mapY = (cy - FULL_SIZE / 2 - v.panY) / v.zoom + FULL_SIZE / 2;
+    const wx = (mapX / FULL_SIZE) * (WORLD_HALF * 2) - WORLD_HALF;
+    const wz = (mapY / FULL_SIZE) * (WORLD_HALF * 2) - WORLD_HALF;
+    setCustomWaypoint({ x: Math.round(wx), z: Math.round(wz), label: 'PIN' });
+  };
 
   return (
-    <div className="pointer-events-auto rounded-2xl border border-slate-700/70 bg-slate-900/80 p-1.5 backdrop-blur-md shadow-xl">
-      <canvas ref={canvasRef} width={SIZE} height={SIZE} className="block rounded-xl bg-slate-950/90" />
-      <div className="flex items-center justify-between px-1 pt-1 text-[9px] text-slate-400 font-mono">
-        <span className="truncate max-w-[100px] text-sky-300 font-semibold">{district}</span>
-        <span>{mode === 'driving' ? 'VAN' : 'FOOT'}</span>
-      </div>
-    </div>
+    <>
+      {/* Compact Bottom-Left GTA Rotating Radar */}
+      <button
+        type="button"
+        onClick={toggleMapExpanded}
+        className="pointer-events-auto group text-left rounded-2xl border border-slate-700/80 hover:border-sky-400/70 bg-slate-900/85 p-1.5 backdrop-blur-md shadow-xl transition"
+        title="Click or press M to open full interactive map"
+      >
+        <div className="relative">
+          <canvas ref={radarCanvasRef} width={RADAR_SIZE} height={RADAR_SIZE} className="block rounded-xl bg-slate-950/90" />
+          {navText && (
+            <div
+              className="absolute bottom-1.5 left-1/2 -translate-x-1/2 rounded-full bg-slate-950/90 border border-slate-700/80 px-2 py-0.5 text-[9px] font-bold font-mono whitespace-nowrap shadow"
+              style={{ color: navColor }}
+            >
+              {navText}
+            </div>
+          )}
+        </div>
+        <div className="flex items-center justify-between px-1 pt-1 text-[9px] text-slate-400 font-mono">
+          <span className="truncate max-w-[92px] text-sky-300 font-semibold">{district}</span>
+          <span className="group-hover:text-sky-300 transition">{mode === 'driving' ? 'VAN' : 'FOOT'} · [M]</span>
+        </div>
+      </button>
+
+      {/* Expandable Full-Screen Interactive North-Up Map with Zoom & Pan */}
+      {mapExpanded && (
+        <div
+          className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"
+          onClick={toggleMapExpanded}
+        >
+          <div
+            className="rounded-3xl border border-sky-400/40 bg-slate-900/95 p-4 shadow-2xl flex flex-col gap-2.5 max-w-[92vw]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-extrabold uppercase tracking-widest text-sky-300">
+                  Frostline Town Map · GPS Navigation
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Click to drop GPS pin · Scroll to zoom · Drag to pan · Right-click to clear
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => applyZoom(viewRef.current.zoom * 0.8)}
+                  className="rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 px-2 py-1 text-xs font-bold text-white"
+                  title="Zoom Out"
+                >
+                  −
+                </button>
+                <span className="font-mono text-[11px] text-sky-300 min-w-[36px] text-center">{zoomUi.toFixed(1)}×</span>
+                <button
+                  onClick={() => applyZoom(viewRef.current.zoom * 1.25)}
+                  className="rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 px-2 py-1 text-xs font-bold text-white"
+                  title="Zoom In"
+                >
+                  +
+                </button>
+                {zoomUi > 1 && (
+                  <button
+                    onClick={resetView}
+                    className="rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 px-2 py-1 text-[10px] font-bold text-slate-200"
+                  >
+                    Reset
+                  </button>
+                )}
+                {customWaypoint && (
+                  <button
+                    onClick={clearCustomWaypoint}
+                    className="rounded-lg border border-purple-400/50 bg-purple-500/20 px-2.5 py-1 text-[11px] font-bold text-purple-200 hover:bg-purple-500/35"
+                  >
+                    Clear Pin
+                  </button>
+                )}
+                <button
+                  onClick={toggleMapExpanded}
+                  className="rounded-lg bg-slate-700 hover:bg-slate-600 px-3 py-1 text-[11px] font-bold text-white"
+                >
+                  Close [M]
+                </button>
+              </div>
+            </div>
+
+            <canvas
+              ref={fullCanvasRef}
+              width={FULL_SIZE}
+              height={FULL_SIZE}
+              onWheel={handleFullWheel}
+              onMouseDown={handleFullMouseDown}
+              onMouseMove={handleFullMouseMove}
+              onMouseUp={handleFullMouseUp}
+              onMouseLeave={() => {
+                viewRef.current.dragging = false;
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                clearCustomWaypoint();
+              }}
+              className="block rounded-2xl border border-slate-700 cursor-grab active:cursor-grabbing w-[min(78vw,66vh)] h-[min(78vw,66vh)] select-none"
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-300 px-1">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-full bg-cyan-400 inline-block" /> H0 Hub</span>
+                <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block" /> Shelter</span>
+                <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block" /> Full</span>
+                <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-full bg-purple-400 inline-block" /> Pin / Chor</span>
+                <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm bg-orange-500 inline-block" /> Spikes</span>
+                <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-full bg-sky-400/50 inline-block" /> Black Ice</span>
+              </div>
+              {navText && (
+                <span className="font-mono font-bold" style={{ color: navColor }}>
+                  GPS: {navText}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }

@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { sfx } from '../../audio/sfx';
 import { useGameStore } from '../../store/gameStore';
 import { liveSim } from '../liveSim';
-import { CATEGORY_COLORS, type WorldLayout } from '../worldGen';
+import { CATEGORY_COLORS, getDriveHeight, getTerrainHeight, type WorldLayout } from '../worldGen';
 
 const MAX_DROPPED_POOL = 8;
 
@@ -47,7 +47,10 @@ export function LivingStreets({ layout }: { layout: WorldLayout }) {
       const m = steamRefs.current[i];
       if (!m) continue;
       const phase = (elapsed * 1.4 + i * 1.1) % 4.5;
-      m.position.y = 3.5 + phase;
+      const stallIdx = Math.floor(i / 3);
+      const stall = layout.chaiCoords[stallIdx];
+      const baseY = stall ? getTerrainHeight(stall.x, stall.z) : 0;
+      m.position.y = baseY + 3.5 + phase;
       (m.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.45 - phase * 0.1);
     }
 
@@ -75,7 +78,9 @@ export function LivingStreets({ layout }: { layout: WorldLayout }) {
         c.t = 0;
         c.dir = 1;
       }
-      m.position.set(c.a.x + (c.b.x - c.a.x) * c.t, 0.78, c.a.z + (c.b.z - c.a.z) * c.t);
+      const ax = c.a.x + (c.b.x - c.a.x) * c.t;
+      const az = c.a.z + (c.b.z - c.a.z) * c.t;
+      m.position.set(ax, getDriveHeight(ax, az) + 1.05, az);
       m.rotation.y = Math.atan2(c.b.x - c.a.x, c.b.z - c.a.z);
     }
 
@@ -85,7 +90,9 @@ export function LivingStreets({ layout }: { layout: WorldLayout }) {
       const m = pedRefs.current[i];
       if (!m) continue;
       const angle = p.ph + elapsed * 0.55;
-      m.position.set(p.bx + Math.cos(angle) * p.rad, 0.9, p.bz + Math.sin(angle) * p.rad);
+      const px = p.bx + Math.cos(angle) * p.rad;
+      const pz = p.bz + Math.sin(angle) * p.rad;
+      m.position.set(px, getDriveHeight(px, pz) + 0.9, pz);
     }
 
     // 5. Dropped Bundle Bounce Physics (pooled meshes, zero React re-renders)
@@ -98,13 +105,14 @@ export function LivingStreets({ layout }: { layout: WorldLayout }) {
         continue;
       }
       mesh.visible = true;
-      if (db.y > 0.55 || db.vy > 0) {
+      const groundY = getDriveHeight(db.x, db.z) + 0.55;
+      if (db.y > groundY || db.vy > 0) {
         db.vy -= 18 * dt;
         db.x += db.vx * dt;
         db.y += db.vy * dt;
         db.z += db.vz * dt;
-        if (db.y < 0.55) {
-          db.y = 0.55;
+        if (db.y < groundY) {
+          db.y = groundY;
           db.vy *= -0.3;
           db.vx *= 0.6;
           db.vz *= 0.6;
@@ -198,7 +206,7 @@ export function LivingStreets({ layout }: { layout: WorldLayout }) {
         if (c.timer <= 0) c.state = 'PATROL';
       }
 
-      grp.position.set(c.x, 0, c.z);
+      grp.position.set(c.x, getDriveHeight(c.x, c.z), c.z);
       grp.rotation.y = c.angle;
       if (badge) badge.visible = c.state === 'STALK' || c.state === 'FLEE';
       if (stolen) stolen.visible = c.state === 'FLEE';
@@ -208,13 +216,15 @@ export function LivingStreets({ layout }: { layout: WorldLayout }) {
   return (
     <group>
       {/* Chai Stalls + Steam Puffs */}
-      {layout.chaiCoords.map((cc, idx) => (
-        <group key={idx}>
-          <mesh position={[cc.x, 1.6, cc.z]}>
+      {layout.chaiCoords.map((cc, idx) => {
+        const gy = getTerrainHeight(cc.x, cc.z);
+        return (
+        <group key={idx} position={[cc.x, gy, cc.z]}>
+          <mesh position={[0, 1.6, 0]}>
             <boxGeometry args={[4, 3.2, 3]} />
             <meshLambertMaterial color="#9a3412" flatShading />
           </mesh>
-          <mesh position={[cc.x, 3.2, cc.z]}>
+          <mesh position={[0, 3.2, 0]}>
             <boxGeometry args={[4.4, 0.35, 3.4]} />
             <meshBasicMaterial color="#fb923c" />
           </mesh>
@@ -224,18 +234,19 @@ export function LivingStreets({ layout }: { layout: WorldLayout }) {
               ref={(el) => {
                 steamRefs.current[idx * 3 + s] = el;
               }}
-              position={[cc.x + (s - 1) * 0.5, 3.5 + s * 1.3, cc.z]}
+              position={[(s - 1) * 0.5, 3.5 + s * 1.3, 0]}
             >
               <boxGeometry args={[0.7, 0.7, 0.7]} />
               <meshBasicMaterial color="#e2e8f0" transparent opacity={0.4} />
             </mesh>
           ))}
         </group>
-      ))}
+        );
+      })}
 
       {/* Black Ice Patches */}
       {layout.icePatches.map((p, idx) => (
-        <mesh key={idx} position={[p.x, 0.17, p.z]} rotation={[-Math.PI / 2, 0, 0]}>
+        <mesh key={idx} position={[p.x, getDriveHeight(p.x, p.z) + 0.34, p.z]} rotation={[-Math.PI / 2, 0, 0]}>
           <circleGeometry args={[p.r, 24]} />
           <meshStandardMaterial color="#7dd3fc" emissive="#0369a1" emissiveIntensity={0.35} roughness={0.08} metalness={0.75} />
         </mesh>
@@ -243,7 +254,7 @@ export function LivingStreets({ layout }: { layout: WorldLayout }) {
 
       {/* Spike Debris Barricades */}
       {layout.spikeHazards.map((sp, idx) => (
-        <group key={idx} position={[sp.x, 0, sp.z]}>
+        <group key={idx} position={[sp.x, getDriveHeight(sp.x, sp.z) + 0.25, sp.z]}>
           <mesh position={[0, 0.5, 0]}>
             <boxGeometry args={[5.2, 0.9, 1.4]} />
             <meshStandardMaterial color="#f97316" emissive="#7c2d12" emissiveIntensity={0.45} />
@@ -259,7 +270,7 @@ export function LivingStreets({ layout }: { layout: WorldLayout }) {
 
       {/* Speed Breakers */}
       {layout.speedBreakers.map((sb, idx) => (
-        <mesh key={idx} position={[sb.x, 0.25, sb.z]} rotation={[0, sb.rot, 0]}>
+        <mesh key={idx} position={[sb.x, getDriveHeight(sb.x, sb.z) + 0.32, sb.z]} rotation={[0, sb.rot, 0]}>
           <boxGeometry args={[9, 0.45, 1.6]} />
           <meshBasicMaterial color="#facc15" />
         </mesh>
@@ -267,7 +278,7 @@ export function LivingStreets({ layout }: { layout: WorldLayout }) {
 
       {/* Traffic Lights */}
       {layout.trafficLightPositions.map((pos, idx) => (
-        <group key={idx} position={[pos.x + 8, 0, pos.z + 8]}>
+        <group key={idx} position={[pos.x + 8, getTerrainHeight(pos.x + 8, pos.z + 8), pos.z + 8]}>
           <mesh position={[0, 3.5, 0]}>
             <cylinderGeometry args={[0.22, 0.28, 7, 6]} />
             <meshLambertMaterial color="#64748b" />

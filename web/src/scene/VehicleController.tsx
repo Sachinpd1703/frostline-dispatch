@@ -5,23 +5,41 @@ import { sfx } from '../audio/sfx';
 import { MAX_FOOT_CARGO, MAX_VAN_CARGO, useGameStore } from '../store/gameStore';
 import { AssetModel } from './assets/ModelLoader';
 import { liveSim } from './liveSim';
+import { findRoadPath } from './navigation';
 import {
   CATEGORY_COLORS,
   districtNameAt,
+  getDriveHeight,
   NODES,
-  SHELTER_AUTO_ROUTES,
   WORLD_HALF,
   type WorldLayout,
 } from './worldGen';
 
 const keysPressed: Record<string, boolean> = {};
 const _targetPos = new THREE.Vector3();
+const _camFwd = new THREE.Vector3();
+const _camRight = new THREE.Vector3();
+const _worldUp = new THREE.Vector3(0, 1, 0);
+
+function shortestAngleLerp(current: number, target: number, alpha: number): number {
+  let diff = (target - current) % (Math.PI * 2);
+  if (diff > Math.PI) diff -= Math.PI * 2;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * alpha;
+}
 
 function collidesWithLayout(x: number, z: number, layout: WorldLayout): boolean {
   if (Math.abs(x) > WORLD_HALF - 6 || Math.abs(z) > WORLD_HALF - 6) return true;
   for (let i = 0; i < layout.colliders.length; i++) {
     const c = layout.colliders[i];
-    if (x + 1.5 > c.minX && x - 1.5 < c.maxX && z + 1.5 > c.minZ && z - 1.5 < c.maxZ) {
+    const dx = x - c.x;
+    const dz = z - c.z;
+    if (dx * dx + dz * dz > (c.hw + c.hd + 2.2) * (c.hw + c.hd + 2.2)) continue;
+    const cosR = Math.cos(-c.rotY);
+    const sinR = Math.sin(-c.rotY);
+    const lx = dx * cosR - dz * sinR;
+    const lz = dx * sinR + dz * cosR;
+    if (Math.abs(lx) < c.hw + 1.4 && Math.abs(lz) < c.hd + 1.4) {
       return true;
     }
   }
@@ -59,9 +77,12 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
         if (activeTag !== 'INPUT') e.preventDefault();
       }
       if (!e.repeat && document.activeElement?.tagName !== 'INPUT') {
-        if (e.code === 'Space' || e.code === 'KeyH') useGameStore.getState().triggerHorn();
-        if (e.code === 'KeyE' && useGameStore.getState().role !== 3) {
-          void useGameStore.getState().handleInteractPress();
+        const st = useGameStore.getState();
+        if (!st.freeCam) {
+          if (e.code === 'Space' || e.code === 'KeyH') st.triggerHorn();
+          if (e.code === 'KeyE' && st.role !== 3) {
+            void st.handleInteractPress();
+          }
         }
       }
       keysPressed[e.code] = true;
@@ -88,7 +109,7 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
       liveSim.hornTimer -= dt;
       if (hornWaveRef.current && hornWaveMatRef.current) {
         hornWaveRef.current.visible = true;
-        hornWaveRef.current.position.set(liveSim.vanX, 0.35, liveSim.vanZ);
+        hornWaveRef.current.position.set(liveSim.vanX, getDriveHeight(liveSim.vanX, liveSim.vanZ) + 0.55, liveSim.vanZ);
         hornWaveRef.current.scale.addScalar(dt * 26);
         hornWaveMatRef.current.opacity = Math.max(0, liveSim.hornTimer * 1.4);
       }
@@ -116,7 +137,7 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
 
     let promptText = '';
 
-    if (isShiftActive) {
+    if (isShiftActive && !store.freeCam) {
       const up = keysPressed['KeyW'] || keysPressed['ArrowUp'];
       const down = keysPressed['KeyS'] || keysPressed['ArrowDown'];
       const left = keysPressed['KeyA'] || keysPressed['ArrowLeft'];
@@ -125,21 +146,21 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
       if (store.mode === 'driving') {
         if (store.autoDrive && store.vanCargo.length > 0) {
           const carried = store.vanCargo[store.vanCargo.length - 1];
-          const route = SHELTER_AUTO_ROUTES[carried.targetShelterId] || [NODES.S1];
-          const wp = route[Math.min(liveSim.autoDriveWaypointIdx, route.length - 1)];
+          const targetSh = store.shelters.find((s) => s.id === carried.targetShelterId);
+          const gx = targetSh ? targetSh.x : NODES.S1.x;
+          const gz = targetSh ? targetSh.z + 9.5 : NODES.S1.z + 9.5;
+          const { points } = findRoadPath(liveSim.vanX, liveSim.vanZ, gx, gz);
+          const wp = points.length > 1 ? points[1] : { x: gx, z: gz };
           const dx = wp.x - liveSim.vanX;
           const dz = wp.z - liveSim.vanZ;
           const dist = Math.hypot(dx, dz);
+          const goalDist = Math.hypot(gx - liveSim.vanX, gz - liveSim.vanZ);
 
-          if (dist < 4.0) {
-            if (liveSim.autoDriveWaypointIdx < route.length - 1) {
-              liveSim.autoDriveWaypointIdx += 1;
-            } else {
-              liveSim.autoDriveWaypointIdx = 0;
-              liveSim.vanSpeed = 0;
-              void store.deliverAtShelter(carried.targetShelterId, 'van');
-            }
-          } else {
+          if (goalDist < 8.0) {
+            liveSim.autoDriveWaypointIdx = 0;
+            liveSim.vanSpeed = 0;
+            void store.deliverAtShelter(carried.targetShelterId, 'van');
+          } else if (dist > 0.5) {
             const desiredAngle = Math.atan2(-dx, -dz);
             liveSim.vanAngle = desiredAngle;
             liveSim.vanSpeed = store.flatTire ? 14 : 29;
@@ -243,27 +264,74 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
           promptText = '[E] Exit to repair flat tire';
         }
       } else {
-        // ON FOOT WALKING
-        let wx = 0;
-        let wz = 0;
-        if (up) wz -= 1;
-        if (down) wz += 1;
-        if (left) wx -= 1;
-        if (right) wx += 1;
-        const wl = Math.hypot(wx, wz);
-        if (wl > 0) {
-          wx /= wl;
-          wz /= wl;
-          const nx = THREE.MathUtils.clamp(liveSim.walkerX + wx * 12.0 * dt, -WORLD_HALF + 6, WORLD_HALF - 6);
-          const nz = THREE.MathUtils.clamp(liveSim.walkerZ + wz * 12.0 * dt, -WORLD_HALF + 6, WORLD_HALF - 6);
-          if (!collidesWithLayout(nx, nz, layout)) {
-            liveSim.walkerX = nx;
-            liveSim.walkerZ = nz;
+        // ON FOOT WALKING — Camera-relative movement, wall sliding, smooth turning & acceleration!
+        const inFwd = (up ? 1 : 0) - (down ? 1 : 0);
+        const inRight = (right ? 1 : 0) - (left ? 1 : 0);
+
+        let moveX = 0;
+        let moveZ = 0;
+        if (inFwd !== 0 || inRight !== 0) {
+          // Project actual camera forward direction onto XZ plane so W always walks straight into screen
+          state.camera.getWorldDirection(_camFwd);
+          _camFwd.y = 0;
+          if (_camFwd.lengthSq() < 1e-5) {
+            _camFwd.set(-Math.sin(liveSim.volCamYawOffset), 0, -Math.cos(liveSim.volCamYawOffset));
+          } else {
+            _camFwd.normalize();
           }
-          liveSim.walkerAngle = Math.atan2(-wx, -wz);
-          if (walkerRef.current) walkerRef.current.rotation.z = Math.sin(elapsed * 14) * 0.08;
+          _camRight.crossVectors(_camFwd, _worldUp).normalize();
+
+          moveX = _camFwd.x * inFwd + _camRight.x * inRight;
+          moveZ = _camFwd.z * inFwd + _camRight.z * inRight;
+          const ml = Math.hypot(moveX, moveZ) || 1;
+          moveX /= ml;
+          moveZ /= ml;
+        }
+
+        const sprint = keysPressed['ShiftLeft'] || keysPressed['ShiftRight'] ? 1.48 : 1.0;
+        const maxWalkSpeed = 12.5 * sprint;
+        const targetVx = moveX * maxWalkSpeed;
+        const targetVz = moveZ * maxWalkSpeed;
+        const accelRate = moveX !== 0 || moveZ !== 0 ? 14 : 18;
+        const blend = Math.min(1, dt * accelRate);
+
+        liveSim.walkerVx = THREE.MathUtils.lerp(liveSim.walkerVx, targetVx, blend);
+        liveSim.walkerVz = THREE.MathUtils.lerp(liveSim.walkerVz, targetVz, blend);
+
+        const speedNow = Math.hypot(liveSim.walkerVx, liveSim.walkerVz);
+        if (speedNow > 0.08) {
+          const nx = THREE.MathUtils.clamp(liveSim.walkerX + liveSim.walkerVx * dt, -WORLD_HALF + 6, WORLD_HALF - 6);
+          const nz = THREE.MathUtils.clamp(liveSim.walkerZ + liveSim.walkerVz * dt, -WORLD_HALF + 6, WORLD_HALF - 6);
+
+          // Independent X/Z resolution for silky smooth wall sliding
+          if (!collidesWithLayout(nx, liveSim.walkerZ, layout)) {
+            liveSim.walkerX = nx;
+          } else {
+            liveSim.walkerVx = 0;
+          }
+          if (!collidesWithLayout(liveSim.walkerX, nz, layout)) {
+            liveSim.walkerZ = nz;
+          } else {
+            liveSim.walkerVz = 0;
+          }
+
+          // Smooth shortest-arc turn toward actual movement vector
+          const desiredYaw = Math.atan2(-liveSim.walkerVx, -liveSim.walkerVz);
+          liveSim.walkerAngle = shortestAngleLerp(liveSim.walkerAngle, desiredYaw, Math.min(1, dt * 13));
+
+          if (walkerRef.current) {
+            const stride = Math.min(1, speedNow / 12.5);
+            const freq = sprint > 1 ? 18 : 13;
+            walkerRef.current.position.y = Math.abs(Math.sin(elapsed * freq)) * 0.16 * stride;
+            walkerRef.current.rotation.z = Math.sin(elapsed * freq) * 0.07 * stride;
+            walkerRef.current.rotation.x = -0.09 * stride;
+          }
         } else if (walkerRef.current) {
-          walkerRef.current.rotation.z = 0;
+          liveSim.walkerVx = 0;
+          liveSim.walkerVz = 0;
+          walkerRef.current.position.y = 0;
+          walkerRef.current.rotation.z = THREE.MathUtils.lerp(walkerRef.current.rotation.z, 0, Math.min(1, dt * 12));
+          walkerRef.current.rotation.x = THREE.MathUtils.lerp(walkerRef.current.rotation.x, 0, Math.min(1, dt * 12));
         }
 
         const rearX = liveSim.vanX + Math.sin(liveSim.vanAngle) * 2.8;
@@ -311,10 +379,30 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
       }
     }
 
-    // Apply transforms directly (zero React re-renders)
+    // Apply transforms directly on heightfield (zero React re-renders, smooth slope pitch & roll!)
+    const vanGroundY = getDriveHeight(liveSim.vanX, liveSim.vanZ);
+    const fwdX = -Math.sin(liveSim.vanAngle);
+    const fwdZ = -Math.cos(liveSim.vanAngle);
+    const rightX = Math.cos(liveSim.vanAngle);
+    const rightZ = -Math.sin(liveSim.vanAngle);
+    const hFront = getDriveHeight(liveSim.vanX + fwdX * 2.1, liveSim.vanZ + fwdZ * 2.1);
+    const hBack = getDriveHeight(liveSim.vanX - fwdX * 2.1, liveSim.vanZ - fwdZ * 2.1);
+    const hRight = getDriveHeight(liveSim.vanX + rightX * 1.1, liveSim.vanZ + rightZ * 1.1);
+    const hLeft = getDriveHeight(liveSim.vanX - rightX * 1.1, liveSim.vanZ - rightZ * 1.1);
+    const targetPitch = THREE.MathUtils.clamp(Math.atan2(hFront - hBack, 4.2), -0.42, 0.42);
+    const targetRoll = THREE.MathUtils.clamp(Math.atan2(hRight - hLeft, 2.2), -0.42, 0.42);
+
+    // Mild slope gravity when driving manually (subtle tug uphill, gentle surge downhill)
+    if (isShiftActive && !store.freeCam && store.mode === 'driving' && !store.autoDrive && store.role === 2) {
+      liveSim.vanSpeed -= Math.sin(targetPitch) * 14 * dt;
+    }
+
     if (vanRef.current) {
-      vanRef.current.position.set(liveSim.vanX, 0, liveSim.vanZ);
+      vanRef.current.rotation.order = 'YXZ';
+      vanRef.current.position.set(liveSim.vanX, vanGroundY + 0.25, liveSim.vanZ);
       vanRef.current.rotation.y = liveSim.vanAngle;
+      vanRef.current.rotation.x = THREE.MathUtils.lerp(vanRef.current.rotation.x, targetPitch, Math.min(1, dt * 9));
+      vanRef.current.rotation.z = THREE.MathUtils.lerp(vanRef.current.rotation.z, targetRoll, Math.min(1, dt * 9));
     }
     if (vanBodyRef.current) {
       vanBodyRef.current.rotation.z = THREE.MathUtils.lerp(
@@ -323,8 +411,13 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
         dt * 8
       );
     }
+    // Note: walkerRef.current.position.y already holds the current frame's walkBob (0..0.16)
     if (walkerRef.current) {
-      walkerRef.current.position.set(liveSim.walkerX, 0, liveSim.walkerZ);
+      walkerRef.current.rotation.order = 'YXZ';
+      const bob = isShiftActive && !store.freeCam && store.mode === 'onFoot' ? walkerRef.current.position.y : 0;
+      walkerRef.current.position.x = liveSim.walkerX;
+      walkerRef.current.position.y = getDriveHeight(liveSim.walkerX, liveSim.walkerZ) + 0.25 + bob;
+      walkerRef.current.position.z = liveSim.walkerZ;
       walkerRef.current.rotation.y = liveSim.walkerAngle;
     }
 
@@ -354,7 +447,7 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
       if (p.id === playerId) continue;
       const m = remoteRefs.current[p.id];
       if (!m) continue;
-      _targetPos.set(p.x, 0, p.z);
+      _targetPos.set(p.x, getDriveHeight(p.x, p.z) + 0.25, p.z);
       m.position.lerp(_targetPos, Math.min(1, dt * 8));
       m.rotation.y = p.rotY;
     }

@@ -27,14 +27,14 @@ export function App() {
       <Canvas
         shadows
         dpr={[1, 1.5]}
-        camera={{ position: [-140, 18, 345], fov: 56, near: 0.6, far: 850 }}
+        camera={{ position: [-182, 18, 320], fov: 56, near: 1.5, far: 2200 }}
         gl={{ antialias: true, powerPreference: 'high-performance' }}
       >
         <WinterTown layout={layout} />
         <VehicleController layout={layout} />
         <CameraRig />
       </Canvas>
-      <HUD />
+      <HUD layout={layout} />
     </div>
   );
 }

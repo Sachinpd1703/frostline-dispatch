@@ -20,6 +20,7 @@ export interface HudMetrics {
   district: string;
   repairPct: number;
   actionPrompt: string;
+  freeCamReadout: string;
 }
 
 interface GameState {
@@ -30,6 +31,10 @@ interface GameState {
   role: RoleId;
   mode: 'driving' | 'onFoot';
   autoDrive: boolean;
+  freeCam: boolean;
+  freeCamFog: boolean;
+  mapExpanded: boolean;
+  customWaypoint: { x: number; z: number; label: string } | null;
 
   vanCargo: Bundle[];
   footCargo: Bundle[];
@@ -52,6 +57,14 @@ interface GameState {
 
   setRole: (role: RoleId) => void;
   setAutoDrive: (enabled: boolean) => void;
+  setFreeCam: (enabled: boolean) => void;
+  toggleFreeCam: () => void;
+  toggleFreeCamFog: () => void;
+  teleportFreeCam: (x: number, y: number, z: number, yaw?: number, pitch?: number) => void;
+  toggleMapExpanded: () => void;
+  setMapExpanded: (expanded: boolean) => void;
+  setCustomWaypoint: (wp: { x: number; z: number; label: string } | null) => void;
+  clearCustomWaypoint: () => void;
   toggleMute: () => void;
   pushToast: (text: string, kind?: ToastMessage['kind']) => void;
   setHudMetrics: (partial: Partial<HudMetrics>) => void;
@@ -89,6 +102,10 @@ export const useGameStore = create<GameState>((set, get) => ({
   role: 2,
   mode: 'driving',
   autoDrive: false,
+  freeCam: false,
+  freeCamFog: true,
+  mapExpanded: false,
+  customWaypoint: null,
 
   vanCargo: [],
   footCargo: [],
@@ -113,13 +130,37 @@ export const useGameStore = create<GameState>((set, get) => ({
     district: 'Industrial Hub',
     repairPct: 0,
     actionPrompt: '',
+    freeCamReadout: '',
   },
 
-  setRole: (role) => set({ role }),
+  setRole: (role) => set({ role, freeCam: false }),
   setAutoDrive: (autoDrive) => {
     liveSim.autoDriveWaypointIdx = 0;
     set({ autoDrive });
   },
+  setFreeCam: (freeCam) => {
+    if (freeCam) liveSim.freeCamNeedsInit = true;
+    set({ freeCam });
+  },
+  toggleFreeCam: () => {
+    const next = !get().freeCam;
+    if (next) liveSim.freeCamNeedsInit = true;
+    set({ freeCam: next });
+  },
+  toggleFreeCamFog: () => set((s) => ({ freeCamFog: !s.freeCamFog })),
+  teleportFreeCam: (x, y, z, yaw = 0, pitch = -0.45) => {
+    liveSim.freeCamX = x;
+    liveSim.freeCamY = y;
+    liveSim.freeCamZ = z;
+    liveSim.freeCamYaw = yaw;
+    liveSim.freeCamPitch = pitch;
+    liveSim.freeCamNeedsInit = false;
+    if (!get().freeCam) set({ freeCam: true });
+  },
+  toggleMapExpanded: () => set((s) => ({ mapExpanded: !s.mapExpanded })),
+  setMapExpanded: (mapExpanded) => set({ mapExpanded }),
+  setCustomWaypoint: (customWaypoint) => set({ customWaypoint }),
+  clearCustomWaypoint: () => set({ customWaypoint: null }),
   toggleMute: () => {
     const next = !get().muted;
     sfx.muted = next;
@@ -429,13 +470,16 @@ export const useGameStore = create<GameState>((set, get) => ({
     sfx.unlock();
 
     if (state.mode === 'driving') {
-      // Exit van on foot
+      // Exit van on foot — preserve exact world camera yaw so camera never whips!
       liveSim.vanSpeed = 0;
       liveSim.walkerX = liveSim.vanX - Math.cos(liveSim.vanAngle) * 2.8;
       liveSim.walkerZ = liveSim.vanZ + Math.sin(liveSim.vanAngle) * 2.8;
       liveSim.walkerAngle = liveSim.vanAngle;
+      liveSim.walkerVx = 0;
+      liveSim.walkerVz = 0;
+      liveSim.volCamYawOffset = liveSim.vanAngle + liveSim.volCamYawOffset;
       set({ mode: 'onFoot', autoDrive: false });
-      get().pushToast('On foot — load crates at H0, deliver, or patch flat tires!', 'info');
+      get().pushToast('On foot — WASD walks where camera looks (Shift to sprint)!', 'info');
       return;
     }
 
@@ -503,8 +547,11 @@ export const useGameStore = create<GameState>((set, get) => ({
       }
     }
 
-    // ON FOOT 5) Enter Van
+    // ON FOOT 5) Enter Van — convert world camera yaw back to van-relative offset cleanly
     if (Math.hypot(liveSim.walkerX - liveSim.vanX, liveSim.walkerZ - liveSim.vanZ) < 6.0) {
+      liveSim.volCamYawOffset = liveSim.volCamYawOffset - liveSim.vanAngle;
+      liveSim.walkerVx = 0;
+      liveSim.walkerVz = 0;
       // Auto-transfer foot cargo into van if space available for smooth UX
       if (state.footCargo.length > 0 && state.vanCargo.length + state.footCargo.length <= MAX_VAN_CARGO) {
         set((s) => ({
