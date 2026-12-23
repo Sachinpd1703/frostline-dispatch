@@ -458,12 +458,15 @@ export function MiniMapRadar({ layout }: { layout: WorldLayout }) {
           ctx.fill();
         }
 
-        ctx.fillStyle = '#a855f7';
         for (const p of state.players) {
           if (p.id === state.playerId) continue;
+          ctx.fillStyle = p.color || '#38bdf8';
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2.5;
           ctx.beginPath();
-          ctx.arc(p.x, p.z, 10, 0, Math.PI * 2);
+          ctx.arc(p.x, p.z, 11, 0, Math.PI * 2);
           ctx.fill();
+          ctx.stroke();
         }
 
         ctx.restore();
@@ -613,6 +616,24 @@ export function MiniMapRadar({ layout }: { layout: WorldLayout }) {
           ctx.beginPath();
           ctx.arc(cx, cy, 4.5 * Math.max(0.55, invZ), 0, Math.PI * 2);
           ctx.fill();
+        }
+
+        // Remote multiplayer players with color dots + names
+        for (const p of state.players) {
+          if (p.id === state.playerId) continue;
+          const [rx, ry] = w2c(p.x, p.z, FULL_SIZE);
+          const pr = 5.5 * Math.max(0.55, invZ);
+          ctx.fillStyle = p.color || '#38bdf8';
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.6 * Math.max(0.55, invZ);
+          ctx.beginPath();
+          ctx.arc(rx, ry, pr, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.font = `600 ${Math.round(9 * Math.max(0.65, invZ))}px system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillText(p.name.slice(0, 12), rx, ry - pr - 3 * Math.max(0.55, invZ));
         }
 
         // Local player rotated chevron

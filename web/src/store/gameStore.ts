@@ -7,7 +7,7 @@ import { getH0DockPadCategoryAt, isNearVanCabEntry, isNearVanRear, liveSim, rese
 import { NODES } from '../scene/worldGen';
 import type { Bundle, BundleCategory, LeaderboardEntry, RoleId, RoomMeta, RoomSnapshot, Shelter } from '../types/game';
 
-export const MAX_VAN_CARGO = 6;
+export const MAX_VAN_CARGO = 8;
 export const MAX_FOOT_CARGO = 2;
 
 export interface ToastMessage {
@@ -23,6 +23,7 @@ export interface HudMetrics {
   repairPct: number;
   actionPrompt: string;
   freeCamReadout: string;
+  nearH0: boolean;
 }
 
 interface GameState {
@@ -85,9 +86,11 @@ interface GameState {
   pushToast: (text: string, kind?: ToastMessage['kind']) => void;
   setHudMetrics: (partial: Partial<HudMetrics>) => void;
 
-  startOrJoinRoom: (roomId?: string, playerName?: string) => Promise<void>;
+  startOrJoinRoom: (roomId?: string, playerName?: string) => Promise<boolean>;
+  startRoomShift: () => Promise<void>;
   regenWorld: (newSeed?: string) => Promise<void>;
   pollRoom: () => Promise<void>;
+  syncPositions: () => Promise<void>;
   packBundle: (category: BundleCategory) => Promise<void>;
   claimBundle: (bundleId: string, intoTarget?: 'van' | 'foot') => Promise<boolean>;
   deliverAtShelter: (shelterId: string, source?: 'van' | 'foot') => Promise<void>;
@@ -106,12 +109,16 @@ interface GameState {
   dropTopBundle: () => void;
   stealTopBundle: () => Bundle | null;
   recoverChorBundle: (bundle: Bundle) => void;
+  unstuckToNearestRoad: () => void;
 }
 
 const DEFAULT_PLAYER_ID = `p-${Math.random().toString(36).slice(2, 7)}`;
 let lastSoloAutoPackAt = 0;
 let soloPackIndex = 0;
 let soloPackInFlight = false;
+let lastSeenFeedId = '';
+let posSyncInFlight = false;
+let lastUnstuckAt = 0;
 const AUTO_PACK_CATS: BundleCategory[] = ['blankets', 'jackets', 'coats'];
 
 export const useGameStore = create<GameState>((set, get) => ({
@@ -160,6 +167,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     repairPct: 0,
     actionPrompt: '',
     freeCamReadout: '',
+    nearH0: true,
   },
 
   setRole: (role) => set({ role, freeCam: false }),
@@ -267,29 +275,59 @@ export const useGameStore = create<GameState>((set, get) => ({
 
   startOrJoinRoom: async (requestedRoomId, playerName) => {
     sfx.unlock();
+    const resolvedName = playerName?.trim() || get().playerName;
     const isNewRoom = !requestedRoomId;
-    const snap = requestedRoomId
-      ? await apiClient.getRoomState(requestedRoomId)
-      : await apiClient.createRoom();
+    const code = requestedRoomId?.trim().toUpperCase();
+
+    let snap: RoomSnapshot;
+    try {
+      snap = code
+        ? await apiClient.getRoomState(code)
+        : await apiClient.createRoom(undefined, get().playerId, resolvedName);
+    } catch (err) {
+      const msg = (err as Error).message;
+      if (msg === 'ROOM_NOT_FOUND') {
+        get().pushToast(`Room ${code} not found — check the code or start a new shift.`, 'error');
+      } else {
+        get().pushToast('Could not connect to server. Try again.', 'error');
+      }
+      return false;
+    }
 
     resetLiveSim();
+    lastSeenFeedId = snap.meta.recentEvents?.slice(-1)[0]?.id ?? '';
     const starterCargo: Bundle[] = [];
 
     if (isNewRoom && snap.bundles.length >= 2) {
-      // Auto-claim 2 starter bundles onto the van roof in DynamoDB
+      // Auto-claim 2 starter bundles onto the van roof
       const [c1, c2] = await Promise.all([
-        apiClient.claimBundle(snap.meta.roomId, snap.bundles[0].id, get().playerId),
-        apiClient.claimBundle(snap.meta.roomId, snap.bundles[1].id, get().playerId),
+        apiClient.claimBundle(snap.meta.roomId, snap.bundles[0].id, get().playerId, resolvedName, { isStarterLoad: true }),
+        apiClient.claimBundle(snap.meta.roomId, snap.bundles[1].id, get().playerId, resolvedName, { isStarterLoad: true }),
       ]);
       if (c1.ok && c1.bundle) starterCargo.push(c1.bundle);
       if (c2.ok && c2.bundle) starterCargo.push(c2.bundle);
     }
 
+    // Register presence immediately so friends see us right away
+    await apiClient.heartbeatPlayer(snap.meta.roomId, {
+      playerId: get().playerId,
+      name: resolvedName,
+      role: get().role,
+      mode: 'driving',
+      x: liveSim.vanX,
+      z: liveSim.vanZ,
+      rotY: liveSim.vanAngle,
+      vanX: liveSim.vanX,
+      vanZ: liveSim.vanZ,
+      vanRotY: liveSim.vanAngle,
+      carryingBundleId: starterCargo[0]?.id ?? null,
+    });
+
     const refreshed = await apiClient.getRoomState(snap.meta.roomId);
 
     set({
       roomId: refreshed.meta.roomId,
-      playerName: playerName?.trim() || get().playerName,
+      playerName: resolvedName,
       meta: refreshed.meta,
       shelters: refreshed.shelters,
       bundles: refreshed.bundles,
@@ -313,11 +351,33 @@ export const useGameStore = create<GameState>((set, get) => ({
 
     get().pushToast(
       isNewRoom
-        ? `Room ${refreshed.meta.roomId} live! 2 starter bundles loaded on van.`
+        ? `Room ${refreshed.meta.roomId} created! Share code or link with friends.`
         : `Joined Room ${refreshed.meta.roomId}!`,
       'success'
     );
-    get().enqueueDialogue('shift_start', true);
+    if (refreshed.meta.status === 'active') {
+      get().enqueueDialogue('shift_start', true);
+    }
+    return true;
+  },
+
+  startRoomShift: async () => {
+    const { roomId } = get();
+    if (!roomId) return;
+    sfx.unlock();
+    try {
+      const snap = await apiClient.startRoom(roomId);
+      set({
+        meta: snap.meta,
+        shelters: snap.shelters,
+        bundles: snap.bundles,
+        players: snap.players,
+      });
+      get().pushToast('Shift started! Race to deliver warmth!', 'success');
+      get().enqueueDialogue('shift_start', true);
+    } catch {
+      get().pushToast('Failed to start shift — try again.', 'error');
+    }
   },
 
   regenWorld: async (newSeed) => {
@@ -339,12 +399,32 @@ export const useGameStore = create<GameState>((set, get) => ({
         playerId,
         name: playerName,
         role,
+        mode: get().mode,
         x: px,
         z: pz,
         rotY: rot,
+        vanX: liveSim.vanX,
+        vanZ: liveSim.vanZ,
+        vanRotY: liveSim.vanAngle,
         carryingBundleId: vanCargo[0]?.id ?? null,
       });
       const snap = await apiClient.getRoomState(roomId);
+
+      // Surface new multiplayer feed events as live toasts
+      const feed = snap.meta.recentEvents;
+      if (feed && feed.length > 0) {
+        const latest = feed[feed.length - 1];
+        if (latest.id !== lastSeenFeedId) {
+          const prevIdx = lastSeenFeedId ? feed.findIndex((e) => e.id === lastSeenFeedId) : -1;
+          const fresh = prevIdx >= 0 ? feed.slice(prevIdx + 1) : [latest];
+          lastSeenFeedId = latest.id;
+          for (const ev of fresh) {
+            if (!ev.text.startsWith(`${playerName} claimed`) && !ev.text.startsWith(`${playerName} delivered`)) {
+              get().pushToast(ev.text, ev.kind);
+            }
+          }
+        }
+      }
 
       // Check if any carried bundle's target shelter just flipped FULL
       let nextReroute = reroutePrompt;
@@ -387,6 +467,10 @@ export const useGameStore = create<GameState>((set, get) => ({
         players: snap.players,
         reroutePrompt: nextReroute,
       });
+
+      if (prevMeta?.status === 'lobby' && snap.meta.status === 'active') {
+        get().enqueueDialogue('shift_start', true);
+      }
 
       if (prevMeta && !prevMeta.coldWaveActive && snap.meta.coldWaveActive) {
         get().enqueueDialogue('cold_wave', true);
@@ -433,6 +517,79 @@ export const useGameStore = create<GameState>((set, get) => ({
     }
   },
 
+  syncPositions: async () => {
+    const { roomId, playerId, role, mode, meta } = get();
+    if (!roomId || meta?.status !== 'active' || posSyncInFlight) return;
+    posSyncInFlight = true;
+    try {
+      const px = mode === 'driving' ? liveSim.vanX : liveSim.walkerX;
+      const pz = mode === 'driving' ? liveSim.vanZ : liveSim.walkerZ;
+      const rot = mode === 'driving' ? liveSim.vanAngle : liveSim.walkerAngle;
+      const vx =
+        mode === 'driving' ? -Math.sin(liveSim.vanAngle) * liveSim.vanSpeed : liveSim.walkerVx;
+      const vz =
+        mode === 'driving' ? -Math.cos(liveSim.vanAngle) * liveSim.vanSpeed : liveSim.walkerVz;
+
+      const list = await apiClient.syncPlayerPos(roomId, {
+        playerId,
+        role,
+        mode,
+        x: px,
+        z: pz,
+        vx,
+        vz,
+        jumpY: mode === 'onFoot' ? liveSim.walkerJumpY : 0,
+        jumpVy: mode === 'onFoot' ? liveSim.walkerJumpVy : 0,
+        rotY: rot,
+        vanX: liveSim.vanX,
+        vanZ: liveSim.vanZ,
+        vanRotY: liveSim.vanAngle,
+      });
+      if (!list) return;
+      const nowPerf = performance.now();
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        if (p.id === playerId) continue;
+        const prev = liveSim.remoteTargets[p.id];
+        if (prev) {
+          prev.x = p.x;
+          prev.z = p.z;
+          prev.vx = p.vx ?? 0;
+          prev.vz = p.vz ?? 0;
+          prev.jumpY = p.jumpY ?? 0;
+          prev.jumpVy = p.jumpVy ?? 0;
+          prev.rotY = p.rotY;
+          prev.vanX = p.vanX ?? p.x;
+          prev.vanZ = p.vanZ ?? p.z;
+          prev.vanRotY = p.vanRotY ?? p.rotY;
+          prev.receivedAt = nowPerf;
+        } else {
+          liveSim.remoteTargets[p.id] = {
+            x: p.x,
+            z: p.z,
+            vx: p.vx ?? 0,
+            vz: p.vz ?? 0,
+            jumpY: p.jumpY ?? 0,
+            jumpVy: p.jumpVy ?? 0,
+            rotY: p.rotY,
+            rx: p.x,
+            rz: p.z,
+            rJumpY: p.jumpY ?? 0,
+            rRotY: p.rotY,
+            vanX: p.vanX ?? p.x,
+            vanZ: p.vanZ ?? p.z,
+            vanRotY: p.vanRotY ?? p.rotY,
+            receivedAt: nowPerf,
+          };
+        }
+      }
+    } catch {
+      // Ignore transient LAN blip
+    } finally {
+      posSyncInFlight = false;
+    }
+  },
+
   packBundle: async (category) => {
     const { roomId, meta, packingCooldown } = get();
     if (!roomId || packingCooldown) return;
@@ -462,8 +619,20 @@ export const useGameStore = create<GameState>((set, get) => ({
       return false;
     }
 
+    // Client-side H0 proximity check (matches server 403 TOO_FAR_FROM_HUB)
+    const px = get().mode === 'driving' ? liveSim.vanX : liveSim.walkerX;
+    const pz = get().mode === 'driving' ? liveSim.vanZ : liveSim.walkerZ;
+    if (Math.hypot(px - NODES.H0.x, pz - NODES.H0.z) > 96) {
+      get().pushToast('Drive back to H0 hub to claim supplies!', 'warn');
+      return false;
+    }
+
     try {
-      const res = await apiClient.claimBundle(roomId, bundleId, playerId);
+      const res = await apiClient.claimBundle(roomId, bundleId, playerId, get().playerName);
+      if (res.tooFar) {
+        get().pushToast('Too far from H0 hub — return to the dock to claim!', 'warn');
+        return false;
+      }
       if (res.ok && res.bundle) {
         sfx.claim();
         if (intoTarget === 'van') {
@@ -520,7 +689,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     const chosen = list[chosenIdx];
 
     try {
-      const res = await apiClient.deliverBundle(roomId, chosen.id, playerId, shelterId);
+      const res = await apiClient.deliverBundle(roomId, chosen.id, playerId, shelterId, get().playerName);
       const nowMs = Date.now();
       const prevStreak = nowMs - get().lastDeliveryAt < 22_000 ? get().deliveryStreak : 0;
       const nextStreak = prevStreak + 1;
@@ -632,6 +801,7 @@ export const useGameStore = create<GameState>((set, get) => ({
 
   resetToLobby: () => {
     resetLiveSim();
+    liveSim.remoteTargets = {};
     set({
       roomId: null,
       meta: null,
@@ -863,5 +1033,49 @@ export const useGameStore = create<GameState>((set, get) => ({
       localBonusScore: s.localBonusScore + 50,
     }));
     get().pushToast('Bundle recovered from Winter Chor! +50 Warmth Saved!', 'success');
+  },
+
+  unstuckToNearestRoad: () => {
+    const state = get();
+    if (!state.roomId || state.meta?.status !== 'active') return;
+    const now = Date.now();
+    if (now - lastUnstuckAt < 3000) {
+      get().pushToast('Unstuck cooling down (3s)…', 'info');
+      return;
+    }
+    lastUnstuckAt = now;
+
+    const px = state.mode === 'driving' ? liveSim.vanX : liveSim.walkerX;
+    const pz = state.mode === 'driving' ? liveSim.vanZ : liveSim.walkerZ;
+    const skip = new Set(['H0', 'S1', 'S2', 'S3', 'C1']);
+
+    let bestKey = 'H0_GATE';
+    let bestDist = Infinity;
+    for (const key of Object.keys(NODES)) {
+      if (skip.has(key)) continue;
+      const n = NODES[key as keyof typeof NODES];
+      const d = Math.hypot(px - n.x, pz - n.z);
+      if (d < bestDist) {
+        bestDist = d;
+        bestKey = key;
+      }
+    }
+    const target = NODES[bestKey as keyof typeof NODES];
+    if (state.mode === 'driving') {
+      liveSim.vanX = target.x;
+      liveSim.vanZ = target.z;
+      liveSim.vanSpeed = 0;
+      liveSim.wobble = 0;
+    } else {
+      liveSim.walkerX = target.x;
+      liveSim.walkerZ = target.z;
+      liveSim.walkerVx = 0;
+      liveSim.walkerVz = 0;
+      liveSim.walkerJumpY = 0;
+      liveSim.walkerJumpVy = 0;
+    }
+    set({ autoDrive: false });
+    sfx.chime(440);
+    get().pushToast('Recovered to nearest clear road!', 'success');
   },
 }));

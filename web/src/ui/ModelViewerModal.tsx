@@ -361,7 +361,7 @@ function VolunteerStage({ pose }: { pose: VolunteerPose }) {
   });
 
   return (
-    <group position={[0, 0.02, 0]} scale={[1.32, 1.32, 1.32]}>
+    <group position={[0, 0.02, 0]}>
       <VolunteerCourier ref={rigRef} footCargo={footCargo} />
     </group>
   );
