@@ -34,16 +34,36 @@ export interface PlayerState {
   id: string;
   name: string;
   role: RoleId;
+  mode?: 'driving' | 'onFoot';
   x: number;
   z: number;
+  vx?: number;
+  vz?: number;
+  jumpY?: number;
+  jumpVy?: number;
   rotY: number;
+  vanX?: number;
+  vanZ?: number;
+  vanRotY?: number;
   carryingBundleId: string | null;
+  score?: number;
+  deliveries?: number;
+  color?: string;
+  posTs?: number;
   updatedAt: number;
+}
+
+export interface RoomFeedEvent {
+  id: string;
+  text: string;
+  kind: 'info' | 'success' | 'warn';
+  at: number;
 }
 
 export interface RoomMeta {
   roomId: string;
-  status: 'active' | 'ended';
+  status: 'lobby' | 'active' | 'ended';
+  hostPlayerId?: string | null;
   startedAt: number;
   endsAt: number;
   coldWaveActive: boolean;
@@ -55,6 +75,7 @@ export interface RoomMeta {
   totalAttempts: number;
   priorityShelterId: string | null;
   lastEventText: string | null;
+  recentEvents?: RoomFeedEvent[];
 }
 
 export interface RoomSnapshot {

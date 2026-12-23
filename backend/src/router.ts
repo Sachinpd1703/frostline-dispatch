@@ -1,14 +1,16 @@
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { json } from './db/dynamo.js';
-import { claimBundle, deliverBundle, heartbeatPlayer, packBundle, rerouteBundle } from './handlers/gameplay.js';
+import { claimBundle, deliverBundle, heartbeatPlayer, packBundle, rerouteBundle, syncPlayerPos } from './handlers/gameplay.js';
 import {
   createRoom,
   getLeaderboard,
   getRoomState,
   postLeaderboard,
   setPriority,
+  startRoom,
   triggerEvent,
 } from './handlers/room.js';
+import { handleSocialApi } from './handlers/social.js';
 
 export async function handler(event: APIGatewayProxyEventV2) {
   const method = event.requestContext.http.method.toUpperCase();
@@ -17,12 +19,27 @@ export async function handler(event: APIGatewayProxyEventV2) {
   if (method === 'OPTIONS') return json(204, {});
 
   try {
+    if (
+      path.startsWith('/auth/') ||
+      path.startsWith('/social/') ||
+      path.startsWith('/friends/') ||
+      path.startsWith('/invites/')
+    ) {
+      return await handleSocialApi(method, path, event);
+    }
+
     if (method === 'POST' && path === '/rooms') return await createRoom(event);
     if (method === 'GET' && path === '/leaderboard') return await getLeaderboard();
     if (method === 'POST' && path === '/leaderboard') return await postLeaderboard(event);
 
     const roomMatch = path.match(/^\/rooms\/([^/]+)$/);
     if (method === 'GET' && roomMatch) return await getRoomState(roomMatch[1]);
+
+    const startMatch = path.match(/^\/rooms\/([^/]+)\/start$/);
+    if (method === 'POST' && startMatch) return await startRoom(startMatch[1]);
+
+    const posMatch = path.match(/^\/rooms\/([^/]+)\/pos$/);
+    if (method === 'POST' && posMatch) return await syncPlayerPos(posMatch[1], event);
 
     const eventMatch = path.match(/^\/rooms\/([^/]+)\/event$/);
     if (method === 'POST' && eventMatch) return await triggerEvent(eventMatch[1], event);

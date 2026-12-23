@@ -49,16 +49,18 @@ const INITIAL_SHELTERS: Omit<Shelter, 'warmth' | 'status'>[] = [
 ];
 
 export async function createRoom(event: APIGatewayProxyEventV2) {
-  const body = parseBody<{ roomId?: string }>(event.body);
+  const body = parseBody<{ roomId?: string; hostPlayerId?: string; hostName?: string; startImmediately?: boolean }>(event.body);
   const roomId = (body.roomId || randomRoomId()).toUpperCase();
+  const startNow = Boolean(body.startImmediately);
   const now = Date.now();
   const ttl = ttl24h();
 
   const meta: RoomMeta = {
     roomId,
-    status: 'active',
-    startedAt: now,
-    endsAt: now + SHIFT_DURATION_MS,
+    status: startNow ? 'active' : 'lobby',
+    hostPlayerId: body.hostPlayerId || null,
+    startedAt: startNow ? now : 0,
+    endsAt: startNow ? now + SHIFT_DURATION_MS : 0,
     coldWaveActive: false,
     coldWaveEndsAt: 0,
     walkInTriggered: false,
@@ -67,7 +69,10 @@ export async function createRoom(event: APIGatewayProxyEventV2) {
     conflictsAvoided: 0,
     totalAttempts: 0,
     priorityShelterId: 'shelter-a',
-    lastEventText: 'Shift started! Pack bundles at Hub and deliver to shelters.',
+    lastEventText: startNow
+      ? 'Shift started! Pack bundles at Hub and deliver to shelters.'
+      : 'Waiting in lobby — share room code or invite link!',
+    recentEvents: [],
   };
 
   const shelters: Shelter[] = INITIAL_SHELTERS.map((s, idx) => ({
@@ -171,25 +176,46 @@ export async function getRoomState(roomId: string) {
 
   if (!meta) return json(404, { error: 'ROOM_NOT_FOUND' });
 
-  // Compute live warmth decay & check shift end
-  const elapsedSec = Math.max(0, (now - meta.startedAt) / 1000);
-  const coldWaveActive = meta.coldWaveActive && now < meta.coldWaveEndsAt;
-  const decayPerSec = coldWaveActive ? 0.55 : 0.28;
+  // Compute live warmth decay & check shift end only once active
+  if (meta.status === 'active') {
+    const elapsedSec = Math.max(0, (now - meta.startedAt) / 1000);
+    const coldWaveActive = meta.coldWaveActive && now < meta.coldWaveEndsAt;
+    const decayPerSec = coldWaveActive ? 0.55 : 0.28;
 
-  for (const s of shelters) {
-    if (s.status !== 'full') {
-      const remainingWarmth = Math.max(8, Math.round(s.warmth - elapsedSec * decayPerSec * 0.25));
-      s.warmth = remainingWarmth;
-      if (coldWaveActive && s.id === 'shelter-a') s.status = 'critical';
+    for (const s of shelters) {
+      if (s.status !== 'full') {
+        const remainingWarmth = Math.max(8, Math.round(s.warmth - elapsedSec * decayPerSec * 0.25));
+        s.warmth = remainingWarmth;
+        if (coldWaveActive && s.id === 'shelter-a') s.status = 'critical';
+      }
     }
-  }
 
-  if (now >= meta.endsAt && meta.status !== 'ended') {
-    meta.status = 'ended';
+    if (meta.endsAt > 0 && now >= meta.endsAt) {
+      meta.status = 'ended';
+    }
+    meta.coldWaveActive = coldWaveActive;
   }
-  meta.coldWaveActive = coldWaveActive;
 
   return json(200, { meta, shelters, bundles, players });
+}
+
+export async function startRoom(roomId: string) {
+  const now = Date.now();
+  await ddb.send(
+    new UpdateCommand({
+      TableName: TABLE_NAME,
+      Key: { PK: roomPk(roomId), SK: 'META' },
+      UpdateExpression: 'SET #status = :active, startedAt = :now, endsAt = :ends, lastEventText = :msg',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: {
+        ':active': 'active',
+        ':now': now,
+        ':ends': now + SHIFT_DURATION_MS,
+        ':msg': 'Shift started! Race to deliver warm clothes!',
+      },
+    })
+  );
+  return getRoomState(roomId);
 }
 
 export async function triggerEvent(roomId: string, event: APIGatewayProxyEventV2) {

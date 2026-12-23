@@ -416,7 +416,7 @@ export const apiClient = {
       vanRotY: number;
     }
   ): Promise<RoomSnapshot['players'] | null> {
-    if (USE_LOCAL_MOCK || isLiveAwsMode()) return null;
+    if (USE_LOCAL_MOCK) return null;
     const res = await fetch(`${API_URL}/rooms/${roomId}/pos`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
