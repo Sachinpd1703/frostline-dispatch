@@ -290,3 +290,11 @@
   2. Added `web/src/api/socialClient.ts` and `web/src/store/socialStore.ts` polling `/api/social/heartbeat` every `3s` while signed in (`Continue as Guest` always remains available).
   3. Built flat ADR-028 UI overlays: `AuthModal.tsx`, `FriendsDrawer.tsx`, and `InviteBanner.tsx`, wired into `HUD.tsx` (Lobby top-right, Waiting Lobby quick-invite buttons, and in-game top bar).
 - **Consequences:** Full zero-dependency LAN social loop that survives server restarts and keeps guest play instant.
+
+## ADR-036: 1:1 Port of LAN Multiplayer, H0 Lock & Social Auth to AWS Lambda + DynamoDB (2026-12-24)
+- **Context:** The local Vite LAN plugin had features not yet mirrored in `backend/` (Waiting Lobby, `/start`, fast `/pos` sync w/ `vanX/vanZ/vanRotY/jumpY/jumpVy`, server-side `H0` lock, per-player race scores, and `/auth/*`, `/social/*`, `/friends/*`, `/invites/*`).
+- **Decision:**
+  1. Ported all room, gameplay, and social auth routes cleanly into `backend/src/handlers/` (`room.ts`, `gameplay.ts`, `social.ts`, `router.ts`) reusing the **existing single `FrostlineTable`** (zero CloudFormation redeploy needed!).
+  2. Avoided `DeleteItem` IAM actions completely by using soft `status` flags (`closed`/`removed`/`dismissed`/`revoked`) and TTL (`30d` sessions, `90s` invites) so the existing Lambda execution role works out of the box.
+  3. Updated `Authorization` in CORS headers (`backend/src/db/dynamo.ts`), enabled `syncPlayerPos` on live AWS inside `web/src/api/client.ts`, and rebuilt `backend/dist/frostline-lambda.zip`.
+- **Consequences:** Exact 1:1 feature parity between local LAN play and AWS Lambda + DynamoDB + Amplify Hosting.

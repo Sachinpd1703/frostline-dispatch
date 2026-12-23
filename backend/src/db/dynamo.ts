@@ -13,13 +13,18 @@ export const roomPk = (roomId: string) => `ROOM#${roomId.toUpperCase()}`;
 export const bundleSk = (bundleId: string) => `BUNDLE#${bundleId}`;
 export const shelterSk = (shelterId: string) => `SHELTER#${shelterId}`;
 export const playerSk = (playerId: string) => `PLAYER#${playerId}`;
+export const userPk = (usernameLower: string) => `USER#${usernameLower}`;
+export const sessionPk = (token: string) => `SESSION#${token}`;
+export const socialPk = (userId: string) => `SOCIAL#${userId}`;
 export const ttl24h = () => Math.floor(Date.now() / 1000) + 86400;
+export const ttl30d = () => Math.floor(Date.now() / 1000) + 86400 * 30;
+export const ttl90s = () => Math.floor(Date.now() / 1000) + 90;
 
 const CORS_HEADERS = {
   'Content-Type': 'application/json',
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type,Authorization',
 };
 
 export function json(statusCode: number, body: unknown): APIGatewayProxyStructuredResultV2 {
