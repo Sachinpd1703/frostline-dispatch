@@ -304,6 +304,8 @@ const CARGO_SLOTS: ReadonlyArray<[number, number, number]> = [
   [0.38, 1.57, -1.18],  // 3: top inner R
   [-0.38, 1.09, -1.86], // 4: bottom outer L
   [0.38, 1.09, -1.86],  // 5: bottom outer R
+  [-0.38, 1.57, -1.86], // 6: top outer L
+  [0.38, 1.57, -1.86],  // 7: top outer R
 ];
 
 export interface DeliveryVanProps {
@@ -474,7 +476,7 @@ export const DeliveryVan = forwardRef<DeliveryVanHandle, DeliveryVanProps>(
             </mesh>
           </group>
 
-          {/* 6 Dynamic Interior Cargo Bundle Slots (Inner Cab Wall -> Rear Door) */}
+          {/* 8 Dynamic Interior Cargo Bundle Slots (Inner Cab Wall -> Rear Door) */}
           {!isRemote &&
             CARGO_SLOTS.map(([px, py, pz], i) => {
               const item = cargo[i];
@@ -492,7 +494,7 @@ export const DeliveryVan = forwardRef<DeliveryVanHandle, DeliveryVanProps>(
                       roughness={0.78}
                     />
                   </mesh>
-                  {(i < 2 || i >= 4) && (
+                  {(i < 2 || i === 4 || i === 5) && (
                     <mesh geometry={geos.slotGuide} position={[px, 0.87, pz]}>
                       <meshBasicMaterial color="#38bdf8" transparent opacity={0.22} wireframe />
                     </mesh>

@@ -11,3 +11,4 @@ cdk.out/
 Thumbs.db
 pnpm-lock.yaml
 reference-resources/
+web/.frostline-social.json

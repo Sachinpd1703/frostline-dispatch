@@ -264,3 +264,29 @@
   3. Dispatcher rail exposes `Ready / Transit / Done` counts, `S1–S3` shelter status cards with 1-click `Pin` priority, `Walk-In Full (S2)` / `Cold Wave ×2` triggers, and a compact 6-entry `Radio Log` backed by `useGameStore.radioLog`.
   4. Shifted Role `1` (`Supply`) camera look-at slightly east (`NODES.H0.x + 18 → +42`) in `CameraRig.tsx` so `H0` sits balanced in the open left space beside the Supply rail.
 - **Consequences:** Purposeful, zero-clutter operational dashboards for both desk roles without leaving the minimal diegetic UI system or affecting Volunteer driving space.
+
+## ADR-033: Built-In Vite LAN Multiplayer Server, Competitive Race Scoreboard & Remote Couriers (2026-12-22)
+- **Context:** Joining a friend's room code locally started a brand-new room because `web/src/api/client.ts` fell back to browser-only `localStorage`/`BroadcastChannel` when `VITE_API_URL` was unset, and `getRoomState()` silently created a new room when missing.
+- **Decision:**
+  1. Added `web/lanApiPlugin.ts` mounted at `/api/*` inside `vite.config.ts` (`server: { host: true, port: 5173 }`) matching the exact AWS Lambda route contract so one command (`npm run dev -- --host`) serves both the 3D frontend and an authoritative in-memory LAN game server (with atomic bundle claiming, rerouting, room feed events, and per-player scores).
+  2. Updated `client.ts` to auto-route to `/api` in dev mode (AWS `VITE_API_URL` still takes precedence), throw `ROOM_NOT_FOUND` on `404` instead of creating a new room, and added `POST /rooms/:roomId/start`.
+  3. Added Waiting Room Lobby (`status: 'lobby'`) with `?room=CODE` auto-fill, 1-click **Copy Invite Link**, joined player list with assigned colors, live **Room Race** scoreboard during active shifts (`players.length > 1`), and a **Winner 🏆 Podium** on Shift Summary.
+  4. Added `PlayerNameTag.tsx` billboarded canvas sprites, remote on-foot `<VolunteerCourier />` rendering in `VehicleController.tsx` (`p.mode === 'onFoot'`), colored player dots + names on `MiniMapRadar.tsx`, and inline Lobby error toasts.
+- **Consequences:** Seamless cross-device roommate LAN multiplayer with zero extra setup, real atomic conflict races, competitive + co-op scoring, and 100% API parity with the AWS Lambda backend.
+
+## ADR-034: Dual-Rate 8 Hz Position Sync, H0 Claim Anti-Exploit & 8-Bundle Van (2026-12-23)
+- **Context:** LAN playtesting uncovered three issues: (1) remote vans/couriers teleported/rubberbanded because `pollRoom()` sent positions only every `1.2s` with naive lerp and snapped yaw, (2) Volunteer HUD `Claim` buttons stayed clickable inside shelters allowing infinite auto-deliver scoring, and (3) `6`-bundle van capacity felt tight during competitive races.
+- **Decision:**
+  1. Added `POST /api/rooms/:roomId/pos` in `lanApiPlugin.ts` (`120 ms` / `~8 Hz` lightweight transform+velocity sync writing directly into `liveSim.remoteTargets` with zero React re-renders) while keeping full room-state `pollRoom()` at `1.0s`.
+  2. Replaced naive remote lerp in `VehicleController.tsx` with velocity dead-reckoning prediction (`age <= 0.28s`), frame-rate-independent exponential interpolation (`1 - exp(-10 * dt)`), shortest-arc yaw blending, and snap-on-large-drift (`> 45 u`), all with zero `useFrame` allocations.
+  3. Locked `claimBundle` to `H0` proximity on both client (`hudMetrics.nearH0 <= 72 u` hiding HUD buttons, store check `<= 96 u`) and server (`403 TOO_FAR_FROM_HUB` when `> 105 u`, exempting room-creation `isStarterLoad`).
+  4. Increased `MAX_VAN_CARGO` from `6` to `8`, added upper-outer slots `[±0.38, 1.57, -1.86]` in `DeliveryVan.tsx`, and widened the HUD cargo bar to `grid-cols-8`.
+- **Consequences:** Silky-smooth remote players across Wi-Fi/hotspot, closed shelter-camping exploit on both UI and server, and richer 8-crate delivery runs.
+
+## ADR-035: Optional User Accounts, Mutual Friends & 1-Click Room Invites (2026-12-23)
+- **Context:** Wanted simple persistent accounts for hostel/LAN players to add friends, see online/in-room status, and send 1-click room invites without typing room codes or needing external auth services.
+- **Decision:**
+  1. Added `web/lanSocialRoutes.ts` hooked into `web/lanApiPlugin.ts` using Node `crypto.scryptSync` (16-byte random salt per user + `timingSafeEqual`), session tokens persisted to gitignored `web/.frostline-social.json`, unique `username#1000..9999` Friend Tags, mutual friend requests (`accept`/`decline`/`remove`), `15s` Online/In-Room/Offline presence, and `90s` expiring room invites.
+  2. Added `web/src/api/socialClient.ts` and `web/src/store/socialStore.ts` polling `/api/social/heartbeat` every `3s` while signed in (`Continue as Guest` always remains available).
+  3. Built flat ADR-028 UI overlays: `AuthModal.tsx`, `FriendsDrawer.tsx`, and `InviteBanner.tsx`, wired into `HUD.tsx` (Lobby top-right, Waiting Lobby quick-invite buttons, and in-game top bar).
+- **Consequences:** Full zero-dependency LAN social loop that survives server restarts and keeps guest play instant.

@@ -2,7 +2,13 @@ import { useEffect, useState } from 'react';
 import { CATEGORY_COLORS, NODES, type WorldLayout } from '../scene/worldGen';
 import { getShiftEpilogue, LOBBY_STORY_LINES } from '../story/storyContent';
 import { MAX_FOOT_CARGO, MAX_VAN_CARGO, useGameStore } from '../store/gameStore';
+import { useDevToolsStore } from '../store/devToolsStore';
+import { useSocialStore } from '../store/socialStore';
 import type { BundleCategory, RoleId } from '../types/game';
+import { AuthModal } from './AuthModal';
+import { DevToolsPanel } from './DevToolsPanel';
+import { FriendsDrawer } from './FriendsDrawer';
+import { InviteBanner } from './InviteBanner';
 import { MiniMapRadar } from './MiniMapRadar';
 import { ModelViewerModal } from './ModelViewerModal';
 import { RadioDialogue } from './RadioDialogue';
@@ -29,6 +35,7 @@ const CONTROLS_REF: Array<[string, string]> = [
   ['WASD', 'Move / Drive'],
   ['E', 'Enter · Exit · Claim'],
   ['Shift + E', 'Repair Flat Tire'],
+  ['R', 'Unstuck to Road'],
   ['Space', 'Horn / Scare Chors'],
   ['Drag / Scroll', 'Camera Orbit / Zoom'],
   ['M', 'Full Town Map'],
@@ -70,6 +77,13 @@ function FreeCamToolbar({
         </button>
         <button
           type="button"
+          onClick={() => useDevToolsStore.getState().toggleOpen()}
+          className="text-[11px] font-medium text-sky-300 hover:text-sky-200 transition"
+        >
+          Dev Tools
+        </button>
+        <button
+          type="button"
           onClick={onExit}
           className="border-b border-amber-400/70 text-[11px] font-semibold text-white hover:text-amber-300 transition"
         >
@@ -99,6 +113,7 @@ export function HUD({ layout }: { layout: WorldLayout }) {
   const mode = useGameStore((s) => s.mode);
   const meta = useGameStore((s) => s.meta);
   const shelters = useGameStore((s) => s.shelters);
+  const players = useGameStore((s) => s.players);
   const bundles = useGameStore((s) => s.bundles);
   const vanCargo = useGameStore((s) => s.vanCargo);
   const footCargo = useGameStore((s) => s.footCargo);
@@ -127,6 +142,7 @@ export function HUD({ layout }: { layout: WorldLayout }) {
   const setModelViewerOpen = useGameStore((s) => s.setModelViewerOpen);
   const toggleMute = useGameStore((s) => s.toggleMute);
   const startOrJoinRoom = useGameStore((s) => s.startOrJoinRoom);
+  const startRoomShift = useGameStore((s) => s.startRoomShift);
   const regenWorld = useGameStore((s) => s.regenWorld);
   const packBundle = useGameStore((s) => s.packBundle);
   const claimBundle = useGameStore((s) => s.claimBundle);
@@ -134,8 +150,21 @@ export function HUD({ layout }: { layout: WorldLayout }) {
   const submitScore = useGameStore((s) => s.submitScore);
   const resetToLobby = useGameStore((s) => s.resetToLobby);
 
-  const [joinCode, setJoinCode] = useState('');
+  const [joinCode, setJoinCode] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    return new URLSearchParams(window.location.search).get('room')?.toUpperCase() || '';
+  });
+  const socialUser = useSocialStore((s) => s.user);
+  const socialFriends = useSocialStore((s) => s.friends);
+  const incomingReqs = useSocialStore((s) => s.incomingRequests);
+  const setAuthModalOpen = useSocialStore((s) => s.setAuthModalOpen);
+  const toggleFriendsDrawer = useSocialStore((s) => s.toggleDrawer);
+  const sendFriendInvite = useSocialStore((s) => s.sendInvite);
   const [playerName, setPlayerName] = useState('Volunteer 1');
+
+  useEffect(() => {
+    if (socialUser?.username) setPlayerName(socialUser.username);
+  }, [socialUser?.username]);
   const [now, setNow] = useState(Date.now());
   const [scoreSubmitted, setScoreSubmitted] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -221,12 +250,67 @@ export function HUD({ layout }: { layout: WorldLayout }) {
             />
           </div>
           <div className="hidden sm:block w-[172px]" />
+          <DevToolsPanel />
+          {modelViewerOpen && <ModelViewerModal />}
         </div>
       );
     }
 
     return (
       <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#060b16]/65 p-6">
+        {/* Top-Right Account & Friends Trigger */}
+        <div className="pointer-events-auto fixed right-5 top-4 z-40 flex items-center gap-3 text-xs">
+          {socialUser ? (
+            <button
+              type="button"
+              onClick={toggleFriendsDrawer}
+              className="hud-surface flex items-center gap-2 px-3 py-1.5 text-[11px] font-medium text-slate-100 hover:border-amber-400/60 transition"
+            >
+              <span
+                className="inline-block h-2 w-2 rounded-full"
+                style={{ backgroundColor: socialUser.color }}
+              />
+              <span className="font-mono">{socialUser.tag}</span>
+              <span className="text-slate-400">· Friends</span>
+              {incomingReqs.length > 0 && (
+                <span className="rounded-[2px] bg-amber-400 px-1 text-[9px] font-bold text-slate-950">
+                  {incomingReqs.length}
+                </span>
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="hud-surface px-3 py-1.5 text-[11px] font-medium text-slate-200 hover:border-amber-400/60 hover:text-white transition"
+            >
+              Sign In / Friends
+            </button>
+          )}
+        </div>
+        <InviteBanner />
+        <FriendsDrawer />
+        <AuthModal />
+        {toasts.length > 0 && (
+          <div className="pointer-events-none fixed top-5 inset-x-0 flex flex-col items-center gap-1 z-50">
+            {toasts.map((t) => (
+              <div
+                key={t.id}
+                className={`border-l-2 bg-[#09101d]/92 px-3 py-1.5 text-xs font-medium ${
+                  t.kind === 'error'
+                    ? 'border-rose-400 text-rose-200'
+                    : t.kind === 'warn'
+                      ? 'border-amber-400 text-amber-200'
+                      : t.kind === 'success'
+                        ? 'border-emerald-400 text-emerald-200'
+                        : 'border-slate-300 text-slate-100'
+                }`}
+              >
+                {t.text}
+              </div>
+            ))}
+          </div>
+        )}
         <div className="w-full max-w-sm">
           <h1 className="hud-text-shadow text-4xl font-semibold tracking-tight text-slate-50">
             Frostline Dispatch
@@ -315,14 +399,123 @@ export function HUD({ layout }: { layout: WorldLayout }) {
     );
   }
 
+  const copyInviteLink = (code: string) => {
+    const url = `${window.location.origin}/?room=${encodeURIComponent(code)}`;
+    void navigator.clipboard?.writeText(url);
+    useGameStore.getState().pushToast(`Copied invite link for ${code}!`, 'success');
+  };
+
   // IN-GAME HUD
-  const remainingSec = Math.max(0, Math.ceil((meta.endsAt - now) / 1000));
+  const remainingSec = meta.status === 'lobby' ? 300 : Math.max(0, Math.ceil((meta.endsAt - now) / 1000));
   const mins = Math.floor(remainingSec / 60);
   const secs = String(remainingSec % 60).padStart(2, '0');
   const readyBundles = bundles.filter((b) => b.status === 'ready');
   const totalScore = meta.score + localBonusScore;
   const totalDeliveries = Math.max(meta.peopleWarmed, localDeliveries);
   const repairDashOffset = 226.2 * (1 - hudMetrics.repairPct / 100);
+  const rankedPlayers = [...players].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+
+  // WAITING ROOM LOBBY (before host clicks Begin Shift)
+  if (meta.status === 'lobby') {
+    return (
+      <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#060b16]/65 p-6">
+        <div className="hud-surface w-full max-w-md p-6 shadow-2xl space-y-5">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-400">
+                Room Lobby
+              </div>
+              <div className="mt-1 font-mono text-3xl font-bold tracking-[0.18em] text-white">
+                {roomId}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => copyInviteLink(roomId)}
+              className="rounded-[2px] border border-amber-400/50 px-3 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-400/15 transition"
+            >
+              Copy Invite Link
+            </button>
+          </div>
+
+          <div className="border-t border-slate-400/15 pt-4 space-y-2">
+            <div className="flex items-center justify-between text-[10px] uppercase tracking-[0.14em] text-slate-400">
+              <span>Players Joined</span>
+              <span className="font-mono text-slate-200">{players.length}</span>
+            </div>
+            <div className="divide-y divide-slate-400/10 max-h-40 overflow-y-auto">
+              {players.map((p) => (
+                <div key={p.id} className="flex items-center justify-between py-2 text-xs">
+                  <span className="flex items-center gap-2 text-slate-100">
+                    <span
+                      className="inline-block h-2.5 w-2.5 rounded-full"
+                      style={{ backgroundColor: p.color || '#38bdf8' }}
+                    />
+                    <span className="font-medium">{p.name}</span>
+                    {p.id === meta.hostPlayerId && (
+                      <span className="text-[9px] uppercase tracking-wider text-amber-400">Host</span>
+                    )}
+                  </span>
+                  <span className="text-[10px] text-slate-400">{ROLE_LABELS[p.role]}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => void startRoomShift()}
+              className="flex-1 rounded-[2px] bg-slate-100 py-2.5 text-sm font-semibold text-slate-950 hover:bg-white transition"
+            >
+              Begin Shift (5:00)
+            </button>
+            <button
+              type="button"
+              onClick={resetToLobby}
+              className="rounded-[2px] border border-slate-500/35 px-4 py-2.5 text-xs text-slate-300 hover:text-white transition"
+            >
+              Leave
+            </button>
+          </div>
+
+          {socialUser && socialFriends.length > 0 && (
+            <div className="border-t border-slate-400/15 pt-3 space-y-1.5">
+              <div className="text-[10px] uppercase tracking-[0.14em] text-slate-400">
+                Quick Invite Friends
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {socialFriends.slice(0, 6).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => void sendFriendInvite(f.id, roomId, f.username)}
+                    className="flex items-center gap-1.5 rounded-[2px] border border-slate-500/35 px-2 py-1 text-[10.5px] text-slate-200 hover:border-amber-400 hover:text-amber-200 transition"
+                  >
+                    <span
+                      className={`inline-block h-1.5 w-1.5 rounded-full ${
+                        f.status === 'online'
+                          ? 'bg-emerald-400'
+                          : f.status === 'in_room'
+                            ? 'bg-amber-400'
+                            : 'bg-slate-600'
+                      }`}
+                    />
+                    {f.username}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <p className="text-[10.5px] leading-relaxed text-slate-400">
+            Share the invite link or room code with friends on the same Wi-Fi/Hotspot. Everyone who joins competes for the top score while warming the town!
+          </p>
+        </div>
+        <FriendsDrawer />
+        <AuthModal />
+      </div>
+    );
+  }
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between">
@@ -399,6 +592,24 @@ export function HUD({ layout }: { layout: WorldLayout }) {
               Cold Wave ×2
             </span>
           )}
+          <button
+            type="button"
+            onClick={() => {
+              setAudioOpen(false);
+              setMenuOpen(false);
+              if (socialUser) toggleFriendsDrawer();
+              else setAuthModalOpen(true);
+            }}
+            className="hud-text-shadow flex items-center gap-1 border-b-2 border-transparent pb-0.5 text-xs font-medium text-slate-300 hover:text-white transition"
+            title="Friends & Invites"
+          >
+            <span>{socialUser ? 'Friends' : 'Sign In'}</span>
+            {incomingReqs.length > 0 && (
+              <span className="rounded-[2px] bg-amber-400 px-1 text-[9px] font-bold text-slate-950">
+                {incomingReqs.length}
+              </span>
+            )}
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -483,17 +694,26 @@ export function HUD({ layout }: { layout: WorldLayout }) {
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] uppercase tracking-[0.14em] text-slate-400">Room</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(roomId);
-                      useGameStore.getState().pushToast(`Copied room code ${roomId}`, 'info');
-                    }}
-                    className="font-mono font-semibold text-slate-100 hover:text-amber-300 transition"
-                    title="Copy Room Code"
-                  >
-                    {roomId}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(roomId);
+                        useGameStore.getState().pushToast(`Copied room code ${roomId}`, 'info');
+                      }}
+                      className="font-mono font-semibold text-slate-100 hover:text-amber-300 transition"
+                      title="Copy Room Code"
+                    >
+                      {roomId}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => copyInviteLink(roomId)}
+                      className="border-b border-amber-400/60 text-[10px] text-amber-300 hover:text-amber-200 transition"
+                    >
+                      Invite
+                    </button>
+                  </div>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] uppercase tracking-[0.14em] text-slate-400">Seed</span>
@@ -563,6 +783,16 @@ export function HUD({ layout }: { layout: WorldLayout }) {
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
+                    useGameStore.getState().unstuckToNearestRoad();
+                  }}
+                  className="w-full rounded-[2px] border border-sky-400/45 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-400/15 transition"
+                >
+                  Unstuck to Road [R]
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
                     setConfirmExit(false);
                     setModelViewerOpen(true);
                   }}
@@ -605,6 +835,32 @@ export function HUD({ layout }: { layout: WorldLayout }) {
           )}
         </div>
       </header>
+
+      {/* Live Multiplayer Race Scoreboard (shown when 2+ players in room) */}
+      {!freeCam && players.length > 1 && meta.status === 'active' && (
+        <div className="pointer-events-none fixed left-4 top-12 z-20 w-44 hud-surface px-2.5 py-2 space-y-1">
+          <div className="text-[9px] font-semibold uppercase tracking-[0.14em] text-slate-400">
+            Room Race
+          </div>
+          {rankedPlayers.slice(0, 5).map((p, idx) => (
+            <div key={p.id} className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="flex items-center gap-1.5 min-w-0 text-slate-100">
+                <span
+                  className="inline-block h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: p.color || '#38bdf8' }}
+                />
+                <span className="truncate">
+                  {idx === 0 ? '🏆 ' : ''}
+                  {p.name}
+                </span>
+              </span>
+              <span className="font-mono text-[10px] font-semibold tabular-nums text-amber-300">
+                {p.score ?? 0}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* TOASTS — slim inline left-border notifications */}
       <div className="mt-2 mb-auto flex flex-col items-center gap-1">
@@ -649,7 +905,7 @@ export function HUD({ layout }: { layout: WorldLayout }) {
             />
           )}
 
-          {!freeCam && role === 2 && readyBundles.length > 0 && (
+          {!freeCam && role === 2 && hudMetrics.nearH0 && readyBundles.length > 0 && (
             <div className="pointer-events-auto hud-surface flex flex-wrap items-center justify-center gap-3 px-3.5 py-1.5 text-[11px]">
               {readyBundles.slice(0, 3).map((b) => {
                 const isHl = b.id === highlightedBundleId;
@@ -702,7 +958,7 @@ export function HUD({ layout }: { layout: WorldLayout }) {
                   {vanCargo.length}/{MAX_VAN_CARGO}
                 </span>
               </div>
-              <div className="grid grid-cols-6 gap-1">
+              <div className="grid grid-cols-8 gap-1">
                 {Array.from({ length: MAX_VAN_CARGO }).map((_, i) => {
                   const b = vanCargo[i];
                   return (
@@ -770,6 +1026,12 @@ export function HUD({ layout }: { layout: WorldLayout }) {
 
       {/* 3D Model Viewer / Inspector Modal */}
       {modelViewerOpen && <ModelViewerModal />}
+      <DevToolsPanel />
+
+      {/* Social Overlays */}
+      <InviteBanner />
+      <FriendsDrawer />
+      <AuthModal />
 
       {/* Minimal Floating Tire Repair Ring */}
       {hudMetrics.repairPct > 0 && (
@@ -863,6 +1125,33 @@ export function HUD({ layout }: { layout: WorldLayout }) {
                 </div>
               </div>
             </div>
+
+            {/* Room Race Winner Podium */}
+            {rankedPlayers.length > 0 && (
+              <div className="mt-4 space-y-1.5">
+                <div className="text-[10px] uppercase tracking-[0.14em] text-amber-400">
+                  {rankedPlayers.length > 1 ? `🏆 Winner: ${rankedPlayers[0].name}` : 'Your Run'}
+                </div>
+                <div className="divide-y divide-slate-400/10 border-y border-slate-400/15">
+                  {rankedPlayers.slice(0, 6).map((p, idx) => (
+                    <div key={p.id} className="flex items-center justify-between py-1.5 text-xs">
+                      <span className="flex items-center gap-2 text-slate-100">
+                        <span className="font-mono text-slate-500">#{idx + 1}</span>
+                        <span
+                          className="inline-block h-2 w-2 rounded-full"
+                          style={{ backgroundColor: p.color || '#38bdf8' }}
+                        />
+                        <span>{p.name}</span>
+                      </span>
+                      <span className="flex items-center gap-3 font-mono tabular-nums text-[11px]">
+                        <span className="text-slate-400">{p.deliveries ?? 0} del</span>
+                        <span className="font-semibold text-amber-300">{p.score ?? 0}</span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {leaderboard.length > 0 && (
               <div className="mt-4">

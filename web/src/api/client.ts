@@ -8,10 +8,12 @@ import type {
   Shelter,
 } from '../types/game';
 
-const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || '';
+const AWS_API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || '';
+const API_URL = AWS_API_URL || (import.meta.env.DEV ? '/api' : '');
 const USE_LOCAL_MOCK = !API_URL || import.meta.env.VITE_USE_LOCAL_MOCK === 'true';
 
-export const isLiveAwsMode = () => !USE_LOCAL_MOCK;
+export const isLiveAwsMode = () => Boolean(AWS_API_URL) && !USE_LOCAL_MOCK;
+export const isNetworkMultiplayer = () => !USE_LOCAL_MOCK;
 
 const STORAGE_KEY_PREFIX = 'frostline_room_';
 const LEADERBOARD_KEY = 'frostline_leaderboard';
@@ -73,12 +75,12 @@ function createInitialShelters(): Shelter[] {
 }
 
 export const apiClient = {
-  async createRoom(requestedId?: string): Promise<RoomSnapshot> {
+  async createRoom(requestedId?: string, hostPlayerId?: string, hostName?: string): Promise<RoomSnapshot> {
     if (!USE_LOCAL_MOCK) {
       const res = await fetch(`${API_URL}/rooms`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ roomId: requestedId }),
+        body: JSON.stringify({ roomId: requestedId, hostPlayerId, hostName, startImmediately: false }),
       });
       if (!res.ok) throw new Error(`createRoom failed: ${res.status}`);
       return res.json();
@@ -159,21 +161,40 @@ export const apiClient = {
     return snapshot;
   },
 
+  async startRoom(roomId: string): Promise<RoomSnapshot> {
+    if (!USE_LOCAL_MOCK) {
+      const res = await fetch(`${API_URL}/rooms/${roomId.toUpperCase()}/start`, {
+        method: 'POST',
+      });
+      if (!res.ok) throw new Error(`startRoom failed: ${res.status}`);
+      return res.json();
+    }
+    const snap = readLocalRoom(roomId);
+    if (!snap) throw new Error('ROOM_NOT_FOUND');
+    const now = Date.now();
+    snap.meta.status = 'active';
+    snap.meta.startedAt = now;
+    snap.meta.endsAt = now + 300_000;
+    writeLocalRoom(snap);
+    return snap;
+  },
+
   async getRoomState(roomId: string): Promise<RoomSnapshot> {
     if (!USE_LOCAL_MOCK) {
       const res = await fetch(`${API_URL}/rooms/${roomId.toUpperCase()}`);
+      if (res.status === 404) throw new Error('ROOM_NOT_FOUND');
       if (!res.ok) throw new Error(`getRoomState failed: ${res.status}`);
       return res.json();
     }
 
-    let snap = readLocalRoom(roomId);
+    const snap = readLocalRoom(roomId);
     if (!snap) {
-      snap = await this.createRoom(roomId);
+      throw new Error('ROOM_NOT_FOUND');
     }
     const now = Date.now();
     const coldWaveActive = snap.meta.coldWaveActive && now < snap.meta.coldWaveEndsAt;
     snap.meta.coldWaveActive = coldWaveActive;
-    if (now >= snap.meta.endsAt) snap.meta.status = 'ended';
+    if (snap.meta.status === 'active' && now >= snap.meta.endsAt) snap.meta.status = 'ended';
     snap.players = snap.players.filter((p) => now - p.updatedAt < 15_000);
     return snap;
   },
@@ -206,14 +227,23 @@ export const apiClient = {
     return bundle;
   },
 
-  async claimBundle(roomId: string, bundleId: string, playerId: string): Promise<ClaimResult> {
+  async claimBundle(
+    roomId: string,
+    bundleId: string,
+    playerId: string,
+    playerName?: string,
+    opts?: { isStarterLoad?: boolean }
+  ): Promise<ClaimResult> {
     if (!USE_LOCAL_MOCK) {
       const res = await fetch(`${API_URL}/rooms/${roomId}/bundles/${bundleId}/claim`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ playerId }),
+        body: JSON.stringify({ playerId, playerName, isStarterLoad: Boolean(opts?.isStarterLoad) }),
       });
       const data = await res.json();
+      if (res.status === 403 && data.error === 'TOO_FAR_FROM_HUB') {
+        return { ok: false, tooFar: true };
+      }
       if (res.status === 409) {
         return {
           ok: false,
@@ -255,13 +285,14 @@ export const apiClient = {
     roomId: string,
     bundleId: string,
     playerId: string,
-    shelterId: string
+    shelterId: string,
+    playerName?: string
   ): Promise<{ pointsAwarded: number; coldWaveBonus: boolean }> {
     if (!USE_LOCAL_MOCK) {
       const res = await fetch(`${API_URL}/rooms/${roomId}/bundles/${bundleId}/deliver`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ playerId, shelterId }),
+        body: JSON.stringify({ playerId, shelterId, playerName }),
       });
       if (!res.ok) throw new Error(`deliverBundle failed: ${res.status}`);
       return res.json();
@@ -367,9 +398,50 @@ export const apiClient = {
     writeLocalRoom(snap);
   },
 
+  async syncPlayerPos(
+    roomId: string,
+    payload: {
+      playerId: string;
+      role: RoleId;
+      mode: 'driving' | 'onFoot';
+      x: number;
+      z: number;
+      vx: number;
+      vz: number;
+      jumpY: number;
+      jumpVy: number;
+      rotY: number;
+      vanX: number;
+      vanZ: number;
+      vanRotY: number;
+    }
+  ): Promise<RoomSnapshot['players'] | null> {
+    if (USE_LOCAL_MOCK || isLiveAwsMode()) return null;
+    const res = await fetch(`${API_URL}/rooms/${roomId}/pos`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return (data.players as RoomSnapshot['players']) || null;
+  },
+
   async heartbeatPlayer(
     roomId: string,
-    player: { playerId: string; name: string; role: RoleId; x: number; z: number; rotY: number; carryingBundleId: string | null }
+    player: {
+      playerId: string;
+      name: string;
+      role: RoleId;
+      mode?: 'driving' | 'onFoot';
+      x: number;
+      z: number;
+      rotY: number;
+      vanX?: number;
+      vanZ?: number;
+      vanRotY?: number;
+      carryingBundleId: string | null;
+    }
   ): Promise<void> {
     if (!USE_LOCAL_MOCK) {
       await fetch(`${API_URL}/rooms/${roomId}/player`, {
@@ -388,10 +460,14 @@ export const apiClient = {
       id: player.playerId,
       name: player.name,
       role: player.role,
+      mode: player.mode || 'driving',
       x: player.x,
       z: player.z,
       rotY: player.rotY,
       carryingBundleId: player.carryingBundleId,
+      score: idx >= 0 ? snap.players[idx].score ?? 0 : 0,
+      deliveries: idx >= 0 ? snap.players[idx].deliveries ?? 0 : 0,
+      color: idx >= 0 ? snap.players[idx].color : '#38bdf8',
       updatedAt: now,
     };
     if (idx >= 0) snap.players[idx] = next;

@@ -6,6 +6,7 @@ import { soundEngine } from '../audio/soundEngine';
 import { MAX_FOOT_CARGO, MAX_VAN_CARGO, useGameStore } from '../store/gameStore';
 import { DeliveryVan, type DeliveryVanHandle } from './assets/DeliveryVan';
 import { AssetModel } from './assets/ModelLoader';
+import { PlayerNameTag } from './assets/PlayerNameTag';
 import { VolunteerCourier, type VolunteerCourierHandle } from './assets/VolunteerCourier';
 import {
   getH0DockPadCategoryAt,
@@ -25,7 +26,6 @@ import {
 } from './worldGen';
 
 const keysPressed: Record<string, boolean> = {};
-const _targetPos = new THREE.Vector3();
 const _camFwd = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _worldUp = new THREE.Vector3(0, 1, 0);
@@ -37,22 +37,45 @@ function shortestAngleLerp(current: number, target: number, alpha: number): numb
   return current + diff * alpha;
 }
 
-function collidesWithLayout(x: number, z: number, layout: WorldLayout): boolean {
-  if (Math.abs(x) > WORLD_HALF - 6 || Math.abs(z) > WORLD_HALF - 6) return true;
+function findColliderHit(x: number, z: number, layout: WorldLayout, pad = 0.95): number {
   for (let i = 0; i < layout.colliders.length; i++) {
     const c = layout.colliders[i];
     const dx = x - c.x;
     const dz = z - c.z;
-    if (dx * dx + dz * dz > (c.hw + c.hd + 2.2) * (c.hw + c.hd + 2.2)) continue;
-    const cosR = Math.cos(-c.rotY);
-    const sinR = Math.sin(-c.rotY);
+    const maxR = c.hw + c.hd + pad + 1.0;
+    if (dx * dx + dz * dz > maxR * maxR) continue;
+    // Correct inverse of Three.js Y-rotation (+rotY): (dx*cos - dz*sin, dx*sin + dz*cos)
+    const cosR = Math.cos(c.rotY);
+    const sinR = Math.sin(c.rotY);
     const lx = dx * cosR - dz * sinR;
     const lz = dx * sinR + dz * cosR;
-    if (Math.abs(lx) < c.hw + 1.4 && Math.abs(lz) < c.hd + 1.4) {
-      return true;
+    if (Math.abs(lx) < c.hw + pad && Math.abs(lz) < c.hd + pad) {
+      return i;
     }
   }
-  return false;
+  return -1;
+}
+
+const VAN_CAPSULE_OFFSET = 1.35; // front & rear circle center offset along local -Z/+Z
+const VAN_CAPSULE_RADIUS = 1.22; // matches ~2.44u width x ~5.14u length!
+
+function findVanCapsuleHit(x: number, z: number, angle: number, layout: WorldLayout): number {
+  const sinA = Math.sin(angle);
+  const cosA = Math.cos(angle);
+  // Front circle (-Z forward)
+  const fx = x - sinA * VAN_CAPSULE_OFFSET;
+  const fz = z - cosA * VAN_CAPSULE_OFFSET;
+  const hitF = findColliderHit(fx, fz, layout, VAN_CAPSULE_RADIUS);
+  if (hitF >= 0) return hitF;
+  // Rear circle (+Z rear)
+  const rx = x + sinA * VAN_CAPSULE_OFFSET;
+  const rz = z + cosA * VAN_CAPSULE_OFFSET;
+  return findColliderHit(rx, rz, layout, VAN_CAPSULE_RADIUS);
+}
+
+function collidesWithLayout(x: number, z: number, layout: WorldLayout, pad = 0.95): boolean {
+  if (Math.abs(x) > WORLD_HALF - 6 || Math.abs(z) > WORLD_HALF - 6) return true;
+  return findColliderHit(x, z, layout, pad) >= 0;
 }
 
 export function VehicleController({ layout }: { layout: WorldLayout }) {
@@ -65,6 +88,11 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
   const hornWaveRef = useRef<THREE.Mesh>(null);
   const hornWaveMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const remoteRefs = useRef<Record<string, THREE.Group | null>>({});
+  const remoteVanRefs = useRef<Record<string, THREE.Group | null>>({});
+  const remoteCourierRefs = useRef<Record<string, VolunteerCourierHandle | null>>({});
+  const remoteGaitRef = useRef<Record<string, { phase: number; weight: number }>>({});
+  const lastBumpSfxRef = useRef(0);
+  const stuckRef = useRef({ timer: 0, lastX: 0, lastZ: 0 });
 
   const hudSyncTimerRef = useRef(0);
   const lastRatchetRef = useRef(0);
@@ -102,6 +130,9 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
           }
           if (e.code === 'KeyE' && !e.shiftKey && st.role !== 3) {
             void st.handleInteractPress();
+          }
+          if (e.code === 'KeyR' && !e.ctrlKey && !e.metaKey) {
+            st.unstuckToNearestRoad();
           }
         }
       }
@@ -271,11 +302,103 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
 
           const nx = liveSim.vanX - Math.sin(liveSim.vanAngle) * liveSim.vanSpeed * dt;
           const nz = liveSim.vanZ - Math.cos(liveSim.vanAngle) * liveSim.vanSpeed * dt;
-          if (!collidesWithLayout(nx, nz, layout)) {
+          const curHit = findVanCapsuleHit(liveSim.vanX, liveSim.vanZ, liveSim.vanAngle, layout);
+          const hitFull = findVanCapsuleHit(nx, nz, liveSim.vanAngle, layout);
+          if (hitFull < 0 && Math.abs(nx) <= WORLD_HALF - 6 && Math.abs(nz) <= WORLD_HALF - 6) {
             liveSim.vanX = nx;
             liveSim.vanZ = nz;
+          } else if (curHit >= 0) {
+            // Already overlapping a building edge -> allow reversing/escaping outward!
+            const c = layout.colliders[curHit];
+            const odx = liveSim.vanX - c.x;
+            const odz = liveSim.vanZ - c.z;
+            const od = Math.hypot(odx, odz) || 1;
+            const curDist = Math.hypot(liveSim.vanX - c.x, liveSim.vanZ - c.z);
+            const nextDist = Math.hypot(nx - c.x, nz - c.z);
+            if (nextDist >= curDist) {
+              liveSim.vanX = nx;
+              liveSim.vanZ = nz;
+            } else {
+              // Gentle outward nudge so reversing or steering never traps the van
+              liveSim.vanX += (odx / od) * dt * 6;
+              liveSim.vanZ += (odz / od) * dt * 6;
+              liveSim.vanSpeed *= 0.5;
+            }
+            liveSim.lastHitColliderIndex = curHit;
+            liveSim.lastHitAt = performance.now();
           } else {
-            liveSim.vanSpeed *= -0.35;
+            if (hitFull >= 0) {
+              liveSim.lastHitColliderIndex = hitFull;
+              liveSim.lastHitAt = performance.now();
+            }
+            // Independent X/Z wall-sliding so van glides cleanly along walls & corners
+            const canX = Math.abs(nx) <= WORLD_HALF - 6 && findVanCapsuleHit(nx, liveSim.vanZ, liveSim.vanAngle, layout) < 0;
+            const canZ = Math.abs(nz) <= WORLD_HALF - 6 && findVanCapsuleHit(liveSim.vanX, nz, liveSim.vanAngle, layout) < 0;
+            if (canX) liveSim.vanX = nx;
+            if (canZ) liveSim.vanZ = nz;
+            if (canX || canZ) {
+              liveSim.vanSpeed *= 0.78;
+            } else {
+              liveSim.vanSpeed *= -0.25;
+            }
+          }
+
+          // Auto-stuck detector: holding W/S for 2.0s without moving -> prompt [R] Unstuck!
+          const moved = Math.hypot(liveSim.vanX - stuckRef.current.lastX, liveSim.vanZ - stuckRef.current.lastZ);
+          if ((up || down) && !store.autoDrive && moved < 0.08) {
+            stuckRef.current.timer += dt;
+          } else {
+            stuckRef.current.timer = 0;
+          }
+          stuckRef.current.lastX = liveSim.vanX;
+          stuckRef.current.lastZ = liveSim.vanZ;
+
+          // Smooth zero-alloc collision: local van <-> remote vans & couriers
+          for (let i = 0; i < store.players.length; i++) {
+            const p = store.players[i];
+            if (p.id === playerId) continue;
+            const rt = liveSim.remoteTargets[p.id];
+            const vx = rt ? (p.mode === 'onFoot' ? rt.vanX : rt.rx) : (p.vanX ?? p.x);
+            const vz = rt ? (p.mode === 'onFoot' ? rt.vanZ : rt.rz) : (p.vanZ ?? p.z);
+            const dx = liveSim.vanX - vx;
+            const dz = liveSim.vanZ - vz;
+            const minD = 4.6;
+            const dSq = dx * dx + dz * dz;
+            if (dSq > 0.0001 && dSq < minD * minD) {
+              const d = Math.sqrt(dSq);
+              const push = (minD - d) * 0.65;
+              const px = liveSim.vanX + (dx / d) * push;
+              const pz = liveSim.vanZ + (dz / d) * push;
+              if (!collidesWithLayout(px, pz, layout)) {
+                liveSim.vanX = px;
+                liveSim.vanZ = pz;
+              }
+              if (Math.abs(liveSim.vanSpeed) > 4.5 && elapsed - lastBumpSfxRef.current > 0.45) {
+                lastBumpSfxRef.current = elapsed;
+                sfx.thud();
+                liveSim.wobble = Math.min(100, liveSim.wobble + 16);
+              }
+              liveSim.vanSpeed *= 0.45;
+            }
+            if (p.mode === 'onFoot') {
+              const cx = rt ? rt.rx : p.x;
+              const cz = rt ? rt.rz : p.z;
+              const cdx = liveSim.vanX - cx;
+              const cdz = liveSim.vanZ - cz;
+              const cMin = 3.1;
+              const cSq = cdx * cdx + cdz * cdz;
+              if (cSq > 0.0001 && cSq < cMin * cMin) {
+                const cd = Math.sqrt(cSq);
+                const cPush = (cMin - cd) * 0.4;
+                const nx2 = liveSim.vanX + (cdx / cd) * cPush;
+                const nz2 = liveSim.vanZ + (cdz / cd) * cPush;
+                if (!collidesWithLayout(nx2, nz2, layout)) {
+                  liveSim.vanX = nx2;
+                  liveSim.vanZ = nz2;
+                }
+                liveSim.vanSpeed *= 0.6;
+              }
+            }
           }
 
           // Cargo stability wobble & drop
@@ -419,6 +542,68 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
           walkerRef.current.position.y = 0;
           walkerRef.current.rotation.z = THREE.MathUtils.lerp(walkerRef.current.rotation.z, 0, Math.min(1, dt * 12));
           walkerRef.current.rotation.x = THREE.MathUtils.lerp(walkerRef.current.rotation.x, 0, Math.min(1, dt * 12));
+        }
+
+        // Smooth zero-alloc collision: local courier <-> own van, remote vans & remote couriers
+        {
+          // Own parked van (compact radius so [E] rear/cab & [Shift+E] tire zones stay easy to reach)
+          if (liveSim.walkerJumpY < 2.2) {
+            const dx0 = liveSim.walkerX - liveSim.vanX;
+            const dz0 = liveSim.walkerZ - liveSim.vanZ;
+            const min0 = 2.15;
+            const sq0 = dx0 * dx0 + dz0 * dz0;
+            if (sq0 > 0.0001 && sq0 < min0 * min0) {
+              const d0 = Math.sqrt(sq0);
+              const px0 = liveSim.vanX + (dx0 / d0) * min0;
+              const pz0 = liveSim.vanZ + (dz0 / d0) * min0;
+              if (!collidesWithLayout(px0, pz0, layout)) {
+                liveSim.walkerX = px0;
+                liveSim.walkerZ = pz0;
+              }
+            }
+          }
+          for (let i = 0; i < store.players.length; i++) {
+            const p = store.players[i];
+            if (p.id === playerId) continue;
+            const rt = liveSim.remoteTargets[p.id];
+            // Remote van
+            if (liveSim.walkerJumpY < 2.2) {
+              const vx = rt ? (p.mode === 'onFoot' ? rt.vanX : rt.rx) : (p.vanX ?? p.x);
+              const vz = rt ? (p.mode === 'onFoot' ? rt.vanZ : rt.rz) : (p.vanZ ?? p.z);
+              const dx = liveSim.walkerX - vx;
+              const dz = liveSim.walkerZ - vz;
+              const minV = 2.75;
+              const sqV = dx * dx + dz * dz;
+              if (sqV > 0.0001 && sqV < minV * minV) {
+                const dv = Math.sqrt(sqV);
+                const px = vx + (dx / dv) * minV;
+                const pz = vz + (dz / dv) * minV;
+                if (!collidesWithLayout(px, pz, layout)) {
+                  liveSim.walkerX = px;
+                  liveSim.walkerZ = pz;
+                }
+              }
+            }
+            // Remote on-foot courier shoulder push
+            if (p.mode === 'onFoot') {
+              const cx = rt ? rt.rx : p.x;
+              const cz = rt ? rt.rz : p.z;
+              const cdx = liveSim.walkerX - cx;
+              const cdz = liveSim.walkerZ - cz;
+              const minC = 1.65;
+              const sqC = cdx * cdx + cdz * cdz;
+              if (sqC > 0.0001 && sqC < minC * minC) {
+                const dc = Math.sqrt(sqC);
+                const push = (minC - dc) * 0.55;
+                const px = liveSim.walkerX + (cdx / dc) * push;
+                const pz = liveSim.walkerZ + (cdz / dc) * push;
+                if (!collidesWithLayout(px, pz, layout)) {
+                  liveSim.walkerX = px;
+                  liveSim.walkerZ = pz;
+                }
+              }
+            }
+          }
         }
 
         // True zero-slip inverted-pendulum bipedal gait (exact leg sweep match, zero Shift snap, zero allocations!)
@@ -746,14 +931,157 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
       walkerRef.current.rotation.y = liveSim.walkerAngle;
     }
 
-    // Remote multiplayer vans smooth lerp
-    for (const p of store.players) {
+    // Remote multiplayer players: dead-reckoning prediction + exp interpolation + shortest-arc yaw (zero alloc)
+    const nowPerf = performance.now();
+    const interpAlpha = 1 - Math.exp(-10 * dt);
+    const yawAlpha = 1 - Math.exp(-12 * dt);
+    for (let i = 0; i < store.players.length; i++) {
+      const p = store.players[i];
       if (p.id === playerId) continue;
       const m = remoteRefs.current[p.id];
       if (!m) continue;
-      _targetPos.set(p.x, getDriveHeight(p.x, p.z) + 0.25, p.z);
-      m.position.lerp(_targetPos, Math.min(1, dt * 8));
-      m.rotation.y = p.rotY;
+      let rt = liveSim.remoteTargets[p.id];
+      if (!rt) {
+        rt = {
+          x: p.x,
+          z: p.z,
+          vx: p.vx ?? 0,
+          vz: p.vz ?? 0,
+          jumpY: p.jumpY ?? 0,
+          jumpVy: p.jumpVy ?? 0,
+          rotY: p.rotY,
+          rx: p.x,
+          rz: p.z,
+          rJumpY: p.jumpY ?? 0,
+          rRotY: p.rotY,
+          vanX: p.vanX ?? p.x,
+          vanZ: p.vanZ ?? p.z,
+          vanRotY: p.vanRotY ?? p.rotY,
+          receivedAt: nowPerf,
+        };
+        liveSim.remoteTargets[p.id] = rt;
+      }
+      // Extrapolate smoothly up to 0.28s forward using velocity between packets
+      const ageSec = Math.min(0.28, Math.max(0, (nowPerf - rt.receivedAt) / 1000));
+      const predX = rt.x + rt.vx * ageSec;
+      const predZ = rt.z + rt.vz * ageSec;
+      const distSq = (predX - rt.rx) * (predX - rt.rx) + (predZ - rt.rz) * (predZ - rt.rz);
+      const prevRx = rt.rx;
+      const prevRz = rt.rz;
+      if (distSq > 45 * 45) {
+        // Large drift (spawn/teleport) -> snap cleanly
+        rt.rx = predX;
+        rt.rz = predZ;
+        rt.rRotY = rt.rotY;
+      } else {
+        rt.rx += (predX - rt.rx) * interpAlpha;
+        rt.rz += (predZ - rt.rz) * interpAlpha;
+        rt.rRotY = shortestAngleLerp(rt.rRotY, rt.rotY, yawAlpha);
+      }
+      // Extrapolate jump height smoothly as well
+      const predJumpY = Math.max(0, rt.jumpY + rt.jumpVy * ageSec * 0.65);
+      rt.rJumpY = THREE.MathUtils.lerp(rt.rJumpY, predJumpY, Math.min(1, dt * 16));
+      m.position.set(rt.rx, getDriveHeight(rt.rx, rt.rz) + 0.25 + (p.mode === 'onFoot' ? rt.rJumpY : 0), rt.rz);
+      m.rotation.y = rt.rRotY;
+
+      // Animate remote friend's on-foot courier limbs (zero alloc, synced to live velocity!)
+      const rRig = remoteCourierRefs.current[p.id];
+      if (p.mode === 'onFoot' && rRig) {
+        let g = remoteGaitRef.current[p.id];
+        if (!g) {
+          g = { phase: 0, weight: 0 };
+          remoteGaitRef.current[p.id] = g;
+        }
+        const netSpeed = Math.hypot(rt.vx, rt.vz);
+        const frameSpeed = dt > 0.0001 ? Math.hypot(rt.rx - prevRx, rt.rz - prevRz) / dt : 0;
+        const rSpeed = Math.max(netSpeed, frameSpeed > 0.6 && frameSpeed < 24 ? frameSpeed : 0);
+        const sprinting = rSpeed > 9.4;
+        const hipMax = sprinting ? 0.78 : 0.62;
+        const strideUnits = 2 * 1.135 * Math.sin(hipMax);
+        if (rSpeed > 0.25) {
+          g.phase += (rSpeed / strideUnits) * Math.PI * dt;
+        }
+        const rAirborne = rt.rJumpY > 0.08;
+        const targetW = rAirborne ? 0 : THREE.MathUtils.clamp(rSpeed / 3.8, 0, 1);
+        g.weight = THREE.MathUtils.lerp(g.weight, targetW, Math.min(1, dt * (targetW > g.weight ? 14 : 11)));
+
+        const w = g.weight;
+        const rp = g.phase;
+        const tri = (Math.asin(Math.sin(rp)) * 2) / Math.PI;
+        const step = Math.sin(rp) * 0.45 + tri * 0.55;
+        const stepAbs = Math.abs(step);
+        const br = Math.sin(elapsed * 2.1 + i);
+
+        if (rRig.radioLedMat) {
+          rRig.radioLedMat.color.setHex(Math.sin(elapsed * 5.0 + i) > 0.65 ? 0x4ade80 : 0x166534);
+        }
+        if (rAirborne) {
+          const kPose = Math.min(1, dt * 12);
+          const rising = rt.jumpVy > 0;
+          if (rRig.pelvis) rRig.pelvis.position.y = THREE.MathUtils.lerp(rRig.pelvis.position.y, 0.88, kPose);
+          if (rRig.spine) rRig.spine.rotation.x = THREE.MathUtils.lerp(rRig.spine.rotation.x, rising ? -0.08 : 0.12, kPose);
+          if (rRig.leftHip) rRig.leftHip.rotation.x = THREE.MathUtils.lerp(rRig.leftHip.rotation.x, rising ? -0.52 : -0.28, kPose);
+          if (rRig.leftKnee) rRig.leftKnee.rotation.x = THREE.MathUtils.lerp(rRig.leftKnee.rotation.x, rising ? 0.72 : 0.42, kPose);
+          if (rRig.rightHip) rRig.rightHip.rotation.x = THREE.MathUtils.lerp(rRig.rightHip.rotation.x, rising ? -0.34 : -0.45, kPose);
+          if (rRig.rightKnee) rRig.rightKnee.rotation.x = THREE.MathUtils.lerp(rRig.rightKnee.rotation.x, rising ? 0.54 : 0.62, kPose);
+          if (rRig.leftShoulder) { rRig.leftShoulder.rotation.x = THREE.MathUtils.lerp(rRig.leftShoulder.rotation.x, rising ? -0.42 : 0.18, kPose); rRig.leftShoulder.rotation.z = THREE.MathUtils.lerp(rRig.leftShoulder.rotation.z, rising ? 0.34 : 0.28, kPose); }
+          if (rRig.rightShoulder) { rRig.rightShoulder.rotation.x = THREE.MathUtils.lerp(rRig.rightShoulder.rotation.x, rising ? -0.42 : 0.18, kPose); rRig.rightShoulder.rotation.z = THREE.MathUtils.lerp(rRig.rightShoulder.rotation.z, rising ? -0.34 : -0.28, kPose); }
+          if (rRig.leftElbow) rRig.leftElbow.rotation.x = THREE.MathUtils.lerp(rRig.leftElbow.rotation.x, -0.55, kPose);
+          if (rRig.rightElbow) rRig.rightElbow.rotation.x = THREE.MathUtils.lerp(rRig.rightElbow.rotation.x, -0.55, kPose);
+        } else {
+        const spreadDrop = (1 - Math.cos(stepAbs * hipMax)) * 0.56 * w;
+        const sprintDrop = sprinting ? 0.03 * w : 0;
+        if (rRig.pelvis) {
+          rRig.pelvis.position.y = 0.88 + br * 0.008 - spreadDrop - sprintDrop;
+          rRig.pelvis.rotation.y = step * (sprinting ? 0.12 : 0.08) * w;
+        }
+        if (rRig.spine) {
+          rRig.spine.rotation.x = THREE.MathUtils.lerp(0.03 + br * 0.015, sprinting ? 0.22 : 0.05, w);
+          rRig.spine.rotation.z = step * 0.035 * w;
+          rRig.spine.rotation.y = THREE.MathUtils.lerp(Math.sin(elapsed * 0.9 + i) * 0.035, -step * 0.1, w);
+        }
+        if (rRig.head) {
+          rRig.head.rotation.x = THREE.MathUtils.lerp(-0.02 + br * 0.02, sprinting ? -0.15 : -0.04, w);
+          rRig.head.rotation.y = THREE.MathUtils.lerp(Math.sin(elapsed * 0.7 + i) * 0.1, step * 0.05, w);
+        }
+        const lSwing = Math.max(0, Math.cos(rp));
+        const rSwing = Math.max(0, -Math.cos(rp));
+        const kneeLift = sprinting ? 0.96 : 0.72;
+        const armAmp = sprinting ? 0.76 : 0.56;
+        if (rRig.leftHip) rRig.leftHip.rotation.x = -step * hipMax * w;
+        if (rRig.rightHip) rRig.rightHip.rotation.x = step * hipMax * w;
+        if (rRig.leftKnee) rRig.leftKnee.rotation.x = THREE.MathUtils.lerp(0.02, lSwing * kneeLift + 0.04, w);
+        if (rRig.rightKnee) rRig.rightKnee.rotation.x = THREE.MathUtils.lerp(0.02, rSwing * kneeLift + 0.04, w);
+        if (rRig.leftShoulder) {
+          rRig.leftShoulder.rotation.x = THREE.MathUtils.lerp(0.04, step * armAmp, w);
+          rRig.leftShoulder.rotation.z = THREE.MathUtils.lerp(0.16 + br * 0.02, 0.12, w);
+        }
+        if (rRig.rightShoulder) {
+          rRig.rightShoulder.rotation.x = THREE.MathUtils.lerp(0.04, -step * armAmp, w);
+          rRig.rightShoulder.rotation.z = THREE.MathUtils.lerp(-0.16 - br * 0.02, -0.12, w);
+        }
+        if (rRig.leftElbow) {
+          rRig.leftElbow.rotation.x = THREE.MathUtils.lerp(-0.22, sprinting ? -0.94 : -0.28 - Math.max(0, -step * 0.34), w);
+        }
+        if (rRig.rightElbow) {
+          rRig.rightElbow.rotation.x = THREE.MathUtils.lerp(-0.22, sprinting ? -0.94 : -0.28 - Math.max(0, step * 0.34), w);
+        }
+        }
+      }
+
+      // Always keep the remote player's van visible at its parked spot when on foot!
+      const rv = remoteVanRefs.current[p.id];
+      if (rv) {
+        if (p.mode === 'onFoot') {
+          const vx = rt.vanX;
+          const vz = rt.vanZ;
+          rv.position.set(vx, getDriveHeight(vx, vz) + 0.25, vz);
+          rv.rotation.y = rt.vanRotY;
+        } else {
+          rv.position.set(rt.rx, getDriveHeight(rt.rx, rt.rz) + 0.25, rt.rz);
+          rv.rotation.y = rt.rRotY;
+        }
+      }
     }
 
     // Throttled HUD sync (~10Hz) + immediate prompt sync
@@ -794,6 +1122,7 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
 
       store.setHudMetrics({
         speedMph: speedMphNow,
+        nearH0: Math.hypot(posX - NODES.H0.x, posZ - NODES.H0.z) <= 72,
         wobblePct: Math.round(liveSim.wobble),
         district: districtNameAt(posX, posZ),
         repairPct: Math.round(
@@ -805,7 +1134,10 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
                 : 3.0)
           ) * 100
         ),
-        actionPrompt: promptText,
+        actionPrompt:
+          store.mode === 'driving' && stuckRef.current.timer >= 2.0
+            ? 'Stuck? Press [R] to recover to road'
+            : promptText,
       });
     }
   });
@@ -856,20 +1188,57 @@ export function VehicleController({ layout }: { layout: WorldLayout }) {
         <meshBasicMaterial ref={hornWaveMatRef} color="#38bdf8" transparent opacity={0} side={THREE.DoubleSide} />
       </mesh>
 
-      {/* Remote Multiplayer Vans (shared cached geometries, purple/teal Support Unit livery) */}
+      {/* Remote Multiplayer Players: ALWAYS show parked van + exact 1:1 on-foot courier + name tag */}
       {players
         .filter((p) => p.id !== playerId)
-        .map((p) => (
-          <group
-            key={p.id}
-            ref={(el) => {
-              remoteRefs.current[p.id] = el;
-            }}
-            position={[p.x, 0, p.z]}
-          >
-            <DeliveryVan variant="remote" />
-          </group>
-        ))}
+        .map((p) => {
+          const onFoot = p.mode === 'onFoot';
+          return (
+            <group key={p.id}>
+              {/* Friend's Van (stays parked when they step out on foot!) */}
+              <group
+                ref={(el) => {
+                  remoteVanRefs.current[p.id] = el;
+                }}
+                position={[p.vanX ?? p.x, 0, p.vanZ ?? p.z]}
+              >
+                <DeliveryVan variant="remote" />
+                {!onFoot && (
+                  <PlayerNameTag
+                    name={p.name}
+                    role={p.role}
+                    color={p.color || '#38bdf8'}
+                    y={4.8}
+                  />
+                )}
+              </group>
+
+              {/* Friend's On-Foot Courier (exact 1:1 scale — VolunteerCourier already has internal 1.32) */}
+              <group
+                ref={(el) => {
+                  remoteRefs.current[p.id] = el;
+                }}
+                position={[p.x, 0, p.z]}
+                visible={onFoot}
+              >
+                <VolunteerCourier
+                  ref={(el) => {
+                    remoteCourierRefs.current[p.id] = el;
+                  }}
+                  footCargo={[]}
+                />
+                {onFoot && (
+                  <PlayerNameTag
+                    name={p.name}
+                    role={p.role}
+                    color={p.color || '#38bdf8'}
+                    y={3.6}
+                  />
+                )}
+              </group>
+            </group>
+          );
+        })}
     </group>
   );
 }

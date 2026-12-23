@@ -61,6 +61,28 @@ export const liveSim = {
   freeCamNeedsInit: true,
 
   droppedBundles: [] as DroppedBundle[],
+  lastHitColliderIndex: -1,
+  lastHitAt: 0,
+  remoteTargets: {} as Record<
+    string,
+    {
+      x: number;
+      z: number;
+      vx: number;
+      vz: number;
+      jumpY: number;
+      jumpVy: number;
+      rotY: number;
+      rx: number;
+      rz: number;
+      rJumpY: number;
+      rRotY: number;
+      vanX: number;
+      vanZ: number;
+      vanRotY: number;
+      receivedAt: number;
+    }
+  >,
   chors: [
     { id: 0, homeX: -200, homeZ: -120, x: -200, z: -120, angle: 0, state: 'PATROL', timer: 0, targetX: -180, targetZ: -100, stolenBundle: null },
     { id: 1, homeX: -255, homeZ: 35, x: -255, z: 35, angle: 0, state: 'PATROL', timer: 0, targetX: -235, targetZ: 15, stolenBundle: null },

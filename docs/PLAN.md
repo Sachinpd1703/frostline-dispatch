@@ -40,6 +40,10 @@ Deadline: **Sunday, Dec 20, 2026 at 23:59 IST**
 - [x] Winter-relief story, 4-character Radio Dialogue system (`storyContent.ts`, `RadioDialogue.tsx`), and 100% procedural Web Audio relaxing/dopamine soundscape (`soundEngine.ts`, `sfx.ts` facade, `Audio` mixer popover, streak chimes, snow footsteps, hearth crackle)
 - [x] Unified 3D Model Viewer / Inspector (`ModelViewerModal.tsx` — Van, Shelter S1–S3 diorama, all 18 Town Buildings, Volunteer Courier) + Menu `Exit Shift` w/ inline confirmation + 5-minute shift duration
 - [x] Right-side flat operational dashboards for `1 Supply` (`SupplyDashboard`) & `3 Dispatcher` (`DispatcherDashboard`) matching ADR-028 `.hud-surface` style + balanced `Role 1` camera framing
+- [x] Built-in Vite LAN Multiplayer API server (`lanApiPlugin.ts`), real room-join validation (`404 ROOM_NOT_FOUND`), `?room=CODE` invite links, Waiting Lobby, Co-op + Competitive Room Race Scoreboard, Winner podium, floating player name tags, remote on-foot couriers, & colored minimap/full-map player dots
+- [x] Dual-rate `~8 Hz` LAN position sync w/ dead-reckoning prediction & shortest-arc yaw interpolation, client+server `H0` proximity lock (`403 TOO_FAR_FROM_HUB`), and `6 → 8` van cargo capacity
+- [x] Persistent remote parked vans + `1:1` courier scale + live remote walk/sprint/jump gait animations
+- [x] Optional User Accounts (`scrypt` hashed passwords + unique Friend Tag), persistent JSON store (`web/.frostline-social.json`), Mutual Friends list w/ live presence, and 1-click Room Invites (`AuthModal`, `FriendsDrawer`, `InviteBanner`)
 - [ ] Verify 60 FPS in browser & test two-tab race condition
 - [ ] Deploy backend to AWS & frontend to AWS Amplify Hosting
 - [ ] Record <3-min YouTube demo, update `README.md`, submit before midnight IST
